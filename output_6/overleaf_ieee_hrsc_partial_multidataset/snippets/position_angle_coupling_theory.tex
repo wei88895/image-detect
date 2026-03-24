@@ -1,0 +1,103 @@
+\subsection{Aspect-Ratio-Aware Bidirectional Position-Angle Coupling}
+
+The current RE formulation can be extended by a geometry-aware auxiliary
+mechanism tailored to elongated oriented objects. Let an oriented box be
+\(b=(\xi,\theta)\), where \(\xi=(p,u)\), \(p=(x_c,y_c)\), and
+\(u=(\log w,\log h)\). Define the short side and aspect ratio by
+\[
+s=\min(w,h), \qquad r=\frac{\max(w,h)}{\min(w,h)} \ge 1.
+\]
+For a coarse detector prediction \(\hat b=(\hat\xi,\hat\theta)\), we introduce
+the aspect-ratio-aware geometry surrogate
+\[
+G_r(b,\hat b)
+:=
+\|\hat\xi-\xi\|_s^2 + (1+r^2)d_\Theta(\hat\theta,\theta)^2,
+\]
+where
+\[
+\|\hat\xi-\xi\|_s^2
+:=
+\frac{\|\hat p-p\|_2^2}{s^2} + \|\hat u-u\|_2^2.
+\]
+The key observation is that the geometric effect of angle error increases with
+aspect ratio. A first-order corner perturbation analysis shows that the corner
+displacement induced by angular error is proportional to
+\(\sqrt{w^2+h^2}\,|\Delta\theta| = s\sqrt{1+r^2}\,|\Delta\theta|\), so the
+normalized geometry error naturally carries an angular factor of \(1+r^2\).
+
+We therefore introduce two auxiliary branches:
+\[
+\tilde\theta = A(x,\hat\xi),
+\qquad
+\tilde\xi = P(x,\hat\theta),
+\]
+where \(A\) is a position-conditioned angle head and \(P\) is an
+angle-conditioned localization head. Their losses are
+\[
+L_{p\rightarrow a} := d_\Theta(\tilde\theta,\theta)^2,
+\qquad
+L_{a\rightarrow p} := \|\tilde\xi-\xi\|_s^2,
+\]
+and we further define a cross-order consistency term
+\[
+L_{\mathrm{cons}}
+:=
+\|\hat\xi-\tilde\xi\|_s^2 + d_\Theta(\hat\theta,\tilde\theta)^2.
+\]
+The resulting dynamic coupling loss is
+\[
+L_{\mathrm{couple}}
+:=
+\lambda_{pa}(r)L_{p\rightarrow a}
++
+\lambda_{ap}(r)L_{a\rightarrow p}
++
+\lambda_{\mathrm{cons}}(r)L_{\mathrm{cons}}.
+\]
+
+\textbf{Proposition.}
+For any box \(b=(\xi,\theta)\), coarse prediction \(\hat b=(\hat\xi,\hat\theta)\),
+and auxiliary predictions \(\tilde\xi=P(x,\hat\theta)\),
+\(\tilde\theta=A(x,\hat\xi)\), the following holds:
+\[
+G_r(b,\hat b)
+\le
+2L_{a\rightarrow p}
++
+2(1+r^2)L_{p\rightarrow a}
++
+2(1+r^2)L_{\mathrm{cons}}.
+\]
+Consequently, any dynamic weights satisfying
+\[
+\lambda_{ap}(r)\ge 2,\qquad
+\lambda_{pa}(r)\ge 2(1+r^2),\qquad
+\lambda_{\mathrm{cons}}(r)\ge 2(1+r^2)
+\]
+guarantee \(G_r(b,\hat b)\le L_{\mathrm{couple}}\).
+
+\textit{Proof sketch.}
+The localization term is bounded by
+\[
+\|\hat\xi-\xi\|_s^2
+\le
+2\|\hat\xi-\tilde\xi\|_s^2 + 2\|\tilde\xi-\xi\|_s^2,
+\]
+and the angular term is bounded by
+\[
+d_\Theta(\hat\theta,\theta)^2
+\le
+2d_\Theta(\hat\theta,\tilde\theta)^2
++
+2d_\Theta(\tilde\theta,\theta)^2.
+\]
+Multiplying the angular bound by \(1+r^2\), adding the localization bound, and
+substituting the definitions of \(L_{p\rightarrow a}\),
+\(L_{a\rightarrow p}\), and \(L_{\mathrm{cons}}\) proves the claim.
+
+This result is intentionally conservative. It does not prove universal AP/mAP
+improvement. It only shows that aspect-ratio-aware bidirectional coupling
+provides an upper bound on a geometry surrogate whose angular sensitivity grows
+with elongation, making the formulation particularly suitable for long oriented
+targets.

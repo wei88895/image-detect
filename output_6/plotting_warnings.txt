@@ -1,0 +1,24 @@
+[output_4] skip aggregate package dir; child experiment dirs will be scanned instead
+[work_dirs\_run_debug] speed payload not found
+[work_dirs\_run_debug] best_mAP missing after all fallbacks
+[work_dirs\redet_decoupled_kdre_probe0_diag_active_smoke] speed payload not found
+[work_dirs\redet_decoupled_kdre_probe0_diag_smoke] speed payload not found
+[work_dirs\redet_decoupled_kdre_probe0_re_audit] speed payload not found
+[work_dirs\redet_decoupled_kdre_probe0_re_student_smoke_v2] speed payload not found
+[work_dirs\redet_decoupled_re_probe0_re_audit] speed payload not found
+[work_dirs\redet_decoupled_re_probe0_re_student_smoke] could not infer a training work_dir; epoch curves may be incomplete
+[work_dirs\redet_decoupled_re_probe0_re_student_smoke] speed payload not found
+[work_dirs\redet_decoupled_re_probe0_re_student_smoke] epoch-level data not found
+[work_dirs\redet_decoupled_re_probe0_re_student_smoke] best_mAP missing after all fallbacks
+[work_dirs\redet_decoupled_re_probe0_re_student_smoke_v2] speed payload not found
+[work_dirs\redet_decoupled_re_probe0_reactive_student_debug] speed payload not found
+[work_dirs\redet_decoupled_re_probe0_reactive_student_debug] best_mAP missing after all fallbacks
+[work_dirs\redet_plain_probe0_debug2] speed payload not found
+[work_dirs\redet_plain_probe0_debug2] best_mAP missing after all fallbacks
+
+[fig01] missing bar for group=plain, probe_on=True
+[fig01] missing bar for group=decoupled, probe_on=True
+[fig01] missing bar for group=kd, probe_on=True
+[fig05] missing gate experiment for mode=off
+[fig05] missing gate experiment for mode=simple
+[fig08] No multi-seed results found; skip fig08.

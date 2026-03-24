@@ -1,6 +1,8 @@
 # Copyright (c) OpenMMLab. All rights reserved.
-from .h2rbox import H2RBoxDetector
-from .h2rbox_v2 import H2RBoxV2Detector
-from .refine_single_stage import RefineSingleStageDetector
+from .redet_self_distill_re import ReDetSelfDistillRE
+from .rotated_retinanet import RotatedRetinaNet
+from .rotated_retinanet_self_distill_re import RotatedRetinaNetSelfDistillRE
 
-__all__ = ['RefineSingleStageDetector', 'H2RBoxDetector', 'H2RBoxV2Detector']
+__all__ = [
+    'ReDetSelfDistillRE', 'RotatedRetinaNet', 'RotatedRetinaNetSelfDistillRE'
+]

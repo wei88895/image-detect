@@ -17,6 +17,7 @@ def register_all_modules(init_default_scope: bool = True) -> None:
             Defaults to True.
     """  # noqa
     import mmrotate.datasets  # noqa: F401,F403
+    import mmrotate.engine  # noqa: F401,F403
     import mmrotate.evaluation  # noqa: F401,F403
     import mmrotate.models  # noqa: F401,F403
     import mmrotate.visualization  # noqa: F401,F403

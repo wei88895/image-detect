@@ -1,0 +1,676 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+\usepackage{tikz}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+
+\graphicspath{{figures/}}
+
+\title{Stability-Oriented Self-Distillation and Rotation-Equivariant Consistency for Oriented Remote-Sensing Detection}
+
+\author{First Author,~\IEEEmembership{Student Member,~IEEE,}
+        Second Author,~\IEEEmembership{Member,~IEEE,}
+        and Third Author,~\IEEEmembership{Senior Member,~IEEE}%
+\thanks{Manuscript received Month DD, YYYY; revised Month DD, YYYY.}
+\thanks{First Author and Second Author are with [Affiliation placeholder].}
+\thanks{Third Author is with [Affiliation placeholder].}
+\thanks{Corresponding author: [Name placeholder].}}
+
+\markboth{IEEE Journal Placeholder, Vol. XX, No. XX, Month YYYY}%
+{First Author \MakeLowercase{\textit{et al.}}: Stability-Oriented Self-Distillation and RE for Oriented Detection}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Oriented object detection in remote sensing must remain geometrically reliable
+under arbitrary rotations while avoiding instability from auxiliary
+supervision. This paper presents a stability-oriented ReDet-style framework
+that combines a frozen decoupled teacher-student design, dual-view
+rotation-equivariant consistency (RE), and an optional intermediate probe
+branch. The framework is motivated by a shared-backbone failure mode in which
+auxiliary losses perturb the teacher representation and turn training into a
+drifting-target optimization problem. We show theoretically that explicit
+teacher-student decoupling removes teacher drift exactly, that distillation
+tightens surrogate-risk bounds relative to a fixed teacher, and that RE
+reduces an upper bound on rotated-view risk. Probe supervision, ratio gating,
+and delayed schedules are interpreted as optimization-stability mechanisms
+rather than guaranteed accuracy boosters. On HRSC2016, the strongest empirical
+result comes from the decoupled baseline, which slightly improves over plain
+ReDet (0.9044 vs. 0.9036). Runtime-aware auditing further clarifies that
+earlier probe-off RE settings were requested but inactive, whereas effective
+RE is reserved for runs in which the scheduled RE term enters the total loss
+and yields non-zero RE gradients. Under this corrected semantics, RE shows
+clear branch-dependent behavior: probe-side RE remains stable (0.9034),
+whereas student-side RE is active but optimization-sensitive and does not
+consistently exceed the decoupled baseline (0.8146 for active RE-to-student
+and 0.9023 for active KD+RE-to-student). These results support decoupling as
+the main practical contribution and position RE as a theoretically motivated
+but conditional auxiliary objective.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Oriented object detection, remote sensing, self-distillation, knowledge
+distillation, rotation-equivariant consistency, training stability.
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Oriented object detection in remote sensing aims to localize and classify
+targets whose geometry cannot be represented adequately by horizontal boxes.
+Ships, aircraft, and vehicles in aerial imagery often exhibit arbitrary
+orientation, large aspect ratio variation, and dense spatial arrangement,
+making both geometric modeling and optimization stability important. A
+detector for this task must not only predict category and location, but must
+also remain robust to substantial rotational variation in the image plane.
+
+Three ideas are especially relevant in this setting. First,
+self-distillation and teacher-guided distillation can provide supervisory
+signals richer than the main detection loss alone. Second, transformed-view
+consistency is a natural mechanism for constraining prediction behavior under
+geometric perturbation. Third, intermediate supervision through a probe branch
+can influence earlier representations and expose opportunities for
+deployment-time early exit. In practice, however, these mechanisms do not
+behave independently. They interact through the detector topology, the
+gradient path, and the temporal schedule of auxiliary losses.
+
+The starting point of this work was a practical failure mode rather than an
+abstract design preference. In early shared-backbone self-distillation
+routes, teacher, student, and auxiliary branches were not sufficiently
+decoupled. As a result, auxiliary objectives such as distillation and
+geometric consistency could indirectly perturb the same parameters that
+defined the teacher pathway. Once this happened, the supposed teacher ceased
+to be a stable reference and the optimization problem became one of learning
+from a drifting target. This observation motivates the central question of
+the paper: how should self-distillation and rotation-equivariant consistency
+be organized so that they remain principled and geometrically meaningful
+without destabilizing the optimization process?
+
+To answer this question, we study a stability-oriented framework centered on
+a frozen teacher and a trainable student in a ReDet-style detector. The
+teacher is kept fixed throughout training, the student receives standard
+supervision on the canonical image, and a dual-view keep-shape rotated image
+is used to impose rotation-equivariant consistency. An optional probe head is
+attached to an intermediate feature stage, and the influence of auxiliary
+objectives is controlled through ratio gating and delayed or truncated
+schedules. Rather than claiming that any single auxiliary loss universally
+increases mAP, we analyze how these components change the optimization
+geometry and when they are empirically beneficial.
+
+The contribution of the present draft is therefore twofold. At the theory
+level, it assembles a mathematically coherent explanation for why decoupling,
+distillation, RE, probe supervision, gating, and scheduling can improve the
+training problem under explicit assumptions. At the experiment level, it
+provides a runtime-aware interpretation of HRSC2016 results that separates
+configured RE from effective RE and thereby corrects an earlier ambiguity in
+the probe-off ablations. The remaining two datasets are intentionally left
+blank in this version so that the full cross-dataset section can be filled
+after their experiments are completed.
+
+\subsection{Main Contributions}
+
+\begin{enumerate}
+\item We formulate a unified framework for fully supervised oriented
+remote-sensing detection that integrates frozen teacher-student decoupling,
+dual-view RE, and optional intermediate probe supervision into a single
+detector pipeline.
+\item We identify teacher contamination in shared-backbone
+self-distillation as a concrete source of instability and address it through
+explicit decoupling and freezing of the teacher pathway.
+\item We provide a stability-oriented theoretical analysis in which
+decoupling carries the strongest exact claim of teacher-drift removal, KD and
+RE are motivated through surrogate-risk bounds, and probe supervision, ratio
+gating, and delayed activation are interpreted as optimization mechanisms.
+\item We introduce runtime-aware RE auditing that distinguishes configured RE
+from effective RE, allowing legacy inactive probe-off settings to be
+separated from repaired active student-branch and probe-branch runs.
+\item We complete the HRSC2016 experimental section in a form consistent with
+the theoretical claims, while leaving the additional two datasets explicitly
+blank for later completion rather than over-claiming unfinished evidence.
+\end{enumerate}
+
+\section{Related Work}
+
+\subsection{Oriented Object Detection in Remote Sensing}
+
+Remote-sensing object detection has evolved from horizontal detection toward
+oriented detection in order to better represent arbitrarily rotated targets.
+Compared with horizontal boxes, oriented boxes capture object pose more
+precisely and reduce background redundancy. Modern oriented detectors improve
+the task through angle parameterization, feature alignment, rotation-aware
+architectures, and oriented region-based pipelines such as ReDet. These works
+show that detector topology matters substantially in oriented detection, and
+this observation is directly relevant to the present study because auxiliary
+objectives do not act independently of the underlying architecture.
+
+\subsection{Consistency Learning for Oriented Detection}
+
+Consistency learning has been widely used to encourage prediction invariance
+or equivariance across perturbations. In oriented detection, rotation is an
+intrinsic property of the task rather than a nuisance transformation. Prior
+work has used rotation-aware consistency in semi-supervised learning,
+pseudo-label refinement, and domain generalization. The present work differs
+in that it studies dual-view RE inside a fully supervised oriented detector
+with a frozen teacher-student design and explicit runtime auditing of whether
+RE is actually effective.
+
+\subsection{Knowledge Distillation and Self-Distillation for Detection}
+
+Knowledge distillation has been widely studied in detection through logit,
+feature, localization, and auxiliary-head supervision. Related lines on
+self-distillation often rely on internal teacher-like branches or multi-head
+architectures. However, these approaches may still suffer from a shared-target
+instability if the teacher representation is not structurally isolated from
+the gradients it is supposed to supervise. Our work highlights this
+instability and uses explicit teacher freezing and decoupling to remove it.
+
+\subsection{Position of This Work}
+
+The present paper does not simply add another auxiliary loss to an oriented
+detector. Instead, it reorganizes self-distillation, RE, probe supervision,
+gating, and schedule control into a single stability-oriented framework. It
+is therefore complementary to prior work on oriented detection, consistency
+learning, and distillation, while focusing more explicitly on optimization
+well-posedness and runtime semantics.
+
+\section{Methodology}
+
+\subsection{Overview}
+
+We consider fully supervised oriented detection on a dataset of aerial images
+with oriented labels
+\begin{equation}
+y = (c, b), \quad b = (x_c, y_c, w, h, \theta),
+\end{equation}
+where $c$ is class and $b$ is the oriented box parameterization. The
+framework contains four ingredients: a frozen teacher branch, a trainable
+student branch, a dual-view keep-shape rotated image for RE, and an optional
+intermediate probe branch.
+
+The original image view is used for standard supervision. The teacher
+processes the canonical view and produces stable targets for KD. The student
+processes both the canonical and rotated views. The rotated view is generated
+through a keep-shape rotation transform so that it can be integrated into the
+existing oriented detection pipeline without changing the input canvas size or
+the data protocol.
+
+Figure~\ref{fig:method_overview} summarizes the framework at the structural
+level. The emphasis is on branch semantics rather than implementation detail:
+the teacher is frozen and canonical-only, the student consumes both canonical
+and rotated views, KD acts on the canonical teacher-student path, and the RE
+target branch can be configured to attach either to the student path or to the
+probe path.
+
+\begin{figure*}[!t]
+\centering
+\input{figures/fig00_method_overview_tikz.tex}
+\caption{Method overview of the proposed stability-oriented framework. The
+canonical view is processed by both the frozen teacher and the trainable
+student, while a keep-shape rotated view $x_{\phi}$ is processed by the
+student branch. KD is applied on the canonical teacher-student path, probe
+supervision is attached to an intermediate student feature, and RE is routed
+through a configurable target branch that can attach to either the student or
+the probe path. Ratio gating and epoch schedules modulate auxiliary losses as
+stability mechanisms rather than redefine the main detection pipeline.}
+\label{fig:method_overview}
+\end{figure*}
+
+\subsection{Frozen Teacher-Student Decoupling}
+
+Let $T$ denote the teacher detector and $S$ the student detector. In contrast
+to shared-backbone self-distillation, we explicitly decouple the two
+pathways and freeze the teacher parameters throughout training. The student is
+the only branch that absorbs supervision, distillation, and geometric
+consistency gradients. This structural separation is the key step that
+converts the problem from a drifting-target optimization into a static-target
+one.
+
+\subsection{Dual-View Keep-Shape Rotation}
+
+For each original image $x$, we generate an auxiliary rotated view
+\begin{equation}
+x_{\phi} = R_{\phi}(x),
+\end{equation}
+where the transformation preserves the spatial canvas size. The corresponding
+oriented annotations are transported accordingly to obtain $y_{\phi}$. The
+keep-shape design is important because it preserves compatibility with the
+existing detection pipeline while still allowing one-to-one correspondence
+between the original and rotated views.
+
+\subsection{Supervised and Distillation Objectives}
+
+On the original student view, we apply the standard oriented detection loss
+\begin{equation}
+L_{\text{sup}} = L_{\text{det}}(S(x), y).
+\end{equation}
+
+Teacher-guided supervision is written as
+\begin{equation}
+L_{\text{KD}} = \lambda_c L_{\text{cls}} + \lambda_b L_{\text{box}}
++ \lambda_{\theta} L_{\text{ang}} + \lambda_f L_{\text{feat}},
+\end{equation}
+where the components denote classification, box, angle, and feature-level
+distillation. The purpose is to pull the student toward a fixed and
+informative teacher, not toward a moving branch whose own representation is
+simultaneously altered by auxiliary gradients.
+
+\subsection{Rotation-Equivariant Consistency Objective}
+
+The RE loss is defined abstractly as
+\begin{equation}
+L_{\text{RE}} = d\big(S(R_{\phi}x), \mathcal{T}_{\phi}S(x)\big),
+\end{equation}
+where $d(\cdot,\cdot)$ is a distance in prediction or feature space and
+$\mathcal{T}_{\phi}$ denotes the transport induced by the rotation.
+Intuitively, predicting on the rotated view should be compatible with
+predicting on the original view and then transporting the prediction by the
+same geometry.
+
+\subsection{Intermediate Probe Branch}
+
+To regularize intermediate student representations, we attach a lightweight
+probe head to an earlier feature level. If $h_S(x)$ denotes the selected
+student feature, the probe prediction is
+\begin{equation}
+\hat{y}_P = P(h_S(x)),
+\end{equation}
+with auxiliary loss
+\begin{equation}
+L_{\text{probe}} = L_{\text{det}}(\hat{y}_P, y).
+\end{equation}
+The probe plays two roles. During training, it provides additional
+supervision on earlier features. During analysis, it exposes whether
+intermediate representations are already predictive and therefore potentially
+relevant to early-exit or teacher-student decoupling studies.
+
+\subsection{Ratio Gating and Schedule Control}
+
+To stabilize auxiliary objectives, we optionally modulate selected KD or RE
+terms by a bounded gate
+\begin{equation}
+w(z) \in [0,1],
+\end{equation}
+where $z$ is a normalized discrepancy statistic. In the default Gaussian
+form,
+\begin{equation}
+w(z) = \exp(-z^2 / 2).
+\end{equation}
+This interpretation is intentionally conservative: the gate is treated as an
+outlier suppressor that reduces harmful tail behavior in auxiliary
+supervision, not as a universally superior accuracy mechanism.
+
+The total objective is written as
+\begin{equation}
+L = L_{\text{sup}} + \alpha_{\text{KD}}(e)L_{\text{KD}} +
+\alpha_{\text{RE}}(e)L_{\text{RE}} + \beta L_{\text{probe}},
+\end{equation}
+where the schedule coefficients can encode delayed start, truncated stop, or
+constant activation.
+
+\subsection{Runtime-Aware RE Semantics}
+
+A key practical lesson of this project is that configuration flags are not
+sufficient to describe RE behavior. Earlier probe-off configurations could
+request RE while leaving the runtime path effectively inactive. To correct
+this ambiguity, we explicitly record:
+\begin{itemize}
+\item \texttt{re\_target\_branch},
+\item \texttt{re\_requested},
+\item \texttt{re\_active},
+\item \texttt{re\_inactive\_reason},
+\item \texttt{re\_runtime\_state},
+\item \texttt{re\_runtime\_first\_schedule\_active\_iter},
+\item \texttt{re\_runtime\_first\_in\_total\_loss\_iter},
+\item \texttt{re\_runtime\_first\_grad\_nonzero\_iter}.
+\end{itemize}
+Throughout the paper, \emph{requested RE} means only that RE is configured,
+whereas \emph{effective} or \emph{active RE} is reserved for runs in which the
+RE term is scheduled on, enters the total loss, and yields non-zero RE
+gradients. This runtime-aware distinction is necessary for fair interpretation
+of the experiments.
+
+\section{Theoretical Motivation}
+
+This section summarizes the strongest mathematically honest claims
+established in the accompanying theoretical note.
+
+\subsection{Shared-Backbone Self-Distillation Can Be Ill-Posed}
+
+In a shared-backbone formulation, the teacher output still depends on the
+same parameters that are updated by supervision, distillation, and
+consistency. As a result, one gradient step can perturb the teacher
+representation itself. This formalizes the drifting-target issue and explains
+why a shared-path teacher is not a stable reference.
+
+\subsection{Exact Elimination of Teacher Drift}
+
+Theorem~1 in the mathematical note states that if the teacher parameters are
+frozen, then teacher drift is eliminated exactly for every iteration and
+every input. This is not an asymptotic or heuristic statement. It is the
+strongest and cleanest theoretical reason for preferring the decoupled
+frozen-teacher formulation.
+
+\subsection{Distillation Tightens Surrogate-Risk Bounds}
+
+Theorem~2 states that under standard assumptions, the student surrogate risk
+is upper-bounded by the fixed-teacher risk plus explicit distillation
+mismatch terms. Classification, box, angle, and feature-level distillation
+each tighten the student toward a stronger fixed predictor. This does not
+prove universal mAP improvement, but it does provide a direct and
+interpretable risk-bound benefit.
+
+\subsection{RE Tightens a Rotated-View Risk Bound}
+
+Theorem~3 shows that the rotated-view risk is upper-bounded by the canonical-
+view risk plus an equivariance defect. Therefore, minimizing RE reduces not
+only a transformed-view consistency error, but also an explicit upper bound
+on the rotated-view task risk. Proposition~4 further explains why a more
+equivariant architecture may admit a tighter RE-induced bound without
+claiming that one architecture must dominate another on every dataset.
+
+\subsection{Probe, Gate, and Schedule as Optimization Mechanisms}
+
+Proposition~5 shows that probe supervision adds a positive-semidefinite
+curvature term under a local Gauss-Newton approximation, giving a principled
+reason why probe supervision can improve optimization geometry.
+Proposition~6 shows that a bounded gate reduces the second moment of
+auxiliary gradients, supporting the interpretation of the gate as an outlier
+suppressor. Theorem~4 shows that under a gradient-alignment model, on/off
+scheduling admits a bang-bang optimality rule, which explains delayed start
+and stop-style strategies in a mathematically coherent way.
+
+\subsection{What Is and Is Not Proved}
+
+The theory supports a mechanism-level story, not a universal mAP theorem.
+Theorem~5 provides a composite surrogate-risk bound, and Theorem~6 together
+with Corollary~1 yields a conditional AP improvement statement under a
+ranking-calibration assumption. Importantly, the mathematical note
+explicitly states that there is no universal theorem that the method must
+improve mAP on every dataset or every run, no theorem that the Gaussian gate
+must dominate all simpler gates, and no theorem that a specific stop epoch is
+globally optimal. This boundary is central to the present draft. The
+experiments are therefore written to support the strongest truthful claims
+rather than stronger but unjustified ones.
+
+\section{Experiments}
+
+\subsection{Experimental Setup}
+
+All experiments are conducted on HRSC2016 under the current repository
+protocol, where the validation and test loaders both use
+\texttt{ImageSets/test.txt} for reproducibility with earlier runs. The main
+model family is a ReDet-style detector with a frozen teacher, a trainable
+student, and an optional intermediate probe branch. For RE, we use a dual-view
+pipeline in which the original image is paired with a keep-shape rotated view
+of identical spatial size. Unless otherwise stated, the main ablations follow
+the same training schedule and are evaluated by oriented mean average
+precision. Because this repository evolved from a long-running experimental
+codebase, we additionally record runtime metadata that distinguishes whether RE
+was merely requested in configuration or actually became effective in the
+optimization path. The runtime column reported in the main table is retained as
+repository-level benchmark context and should not be interpreted as a pure
+model-only microbenchmark.
+
+\subsection{Main Results on HRSC2016}
+
+Table~\ref{tab:main_ablation} summarizes the runtime-aware main comparisons.
+The strongest and most stable empirical gain comes from frozen teacher-student
+decoupling. The decoupled baseline achieves a best mAP of 0.9044, slightly
+above the plain ReDet baseline at 0.9036. Adding KD alone yields 0.9025, which
+is competitive but does not exceed the decoupled baseline. These results
+support the central practical claim of this paper: explicit decoupling removes
+a harmful source of instability and provides the most reliable improvement in
+the current HRSC2016 evidence.
+
+\begin{table*}[!t]
+\caption{Runtime-aware main ablation on HRSC2016. Legacy probe-off RE and
+KD+RE rows that were runtime-audited as inactive are intentionally excluded
+from this main table and are discussed separately in the text and
+supplementary figure. The runtime column follows the repository's current
+benchmark definition and is not a pure model-only microbenchmark.}
+\label{tab:main_ablation}
+\centering
+\scriptsize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccrr}
+\toprule
+Method & Decoupled & KD & RE & Probe & RE Branch & RE Runtime State & Best mAP & Repo. Benchmark FPS \\
+\midrule
+ReDet plain & no & no & no & off & none & not requested & 0.9036 & 4.34 \\
+ReDet + decoupled & yes & no & no & off & none & not requested & 0.9044 & 5.91 \\
+ReDet + decoupled + KD & yes & yes & no & off & none & not requested & 0.9025 & 5.92 \\
+ReDet + decoupled + RE & yes & no & yes & off & student & effective in total loss & 0.8146 & 6.88 \\
+ReDet + decoupled + RE & yes & no & yes & on & probe & effective in total loss & 0.9034 & 5.32 \\
+ReDet + decoupled + KD + RE & yes & yes & yes & off & student & effective in total loss & 0.9023 & 5.25 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig01_redet_main_ablation.png}
+\caption{Runtime-aware main ablation on HRSC2016. Frozen teacher-student
+decoupling gives the strongest and most stable empirical result. Active
+probe-side RE remains close to the main baseline, whereas active student-side
+RE is substantially less stable. Legacy probe-off RE runs with inactive RE are
+excluded from this comparison.}
+\label{fig:main_ablation}
+\end{figure}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{fig02_map_vs_epoch_main_compare.png}
+\caption{Epoch-wise mAP trajectories for the main HRSC2016 comparisons. Left:
+requested-versus-effective RE under probe-off, showing that a configured RE
+start marker is not sufficient to establish effective RE. Middle: repaired
+active RE with \texttt{RE$\rightarrow$student} versus \texttt{RE$\rightarrow$probe},
+showing that branch placement materially changes training behavior. Right:
+student-path instability, where the active student-branch auxiliary route
+deviates sharply from the stable baseline regime. Dashed markers indicate
+configured KD/RE start epochs; effective RE is determined by scheduled
+participation in the total loss together with non-zero RE gradients.}
+\label{fig:map_epoch}
+\end{figure*}
+
+Figure~\ref{fig:main_ablation} and Fig.~\ref{fig:map_epoch} jointly show that
+RE must be interpreted with runtime semantics and branch placement kept
+explicit. The left panel of Fig.~\ref{fig:map_epoch} separates requested RE
+from effective RE, the middle panel isolates the difference between
+\texttt{RE$\rightarrow$probe} and \texttt{RE$\rightarrow$student}, and the
+right panel shows that the student-side auxiliary route is the main source of
+optimization sensitivity in the current HRSC2016 evidence. The repaired
+probe-on probe-branch RE setting remains stable and reaches 0.9034, close to
+the main baselines but still below the decoupled result. By contrast, the
+repaired probe-off student-branch RE setting is active yet unstable, dropping
+to 0.8146. The repaired KD+RE student-branch setting partially mitigates this
+degradation and recovers to 0.9023, but still does not surpass the decoupled
+baseline. Therefore, the current evidence supports RE as a conditional
+auxiliary mechanism rather than a universally beneficial accuracy booster.
+
+\subsection{Runtime-Aware Interpretation of RE}
+
+The RE ablation requires special care because legacy probe-off RE and KD+RE
+configurations were historically interpreted as effective RE runs even though the
+runtime path could remain inactive. After the semantic repair, we explicitly
+record \texttt{re\_target\_branch}, \texttt{re\_requested},
+\texttt{re\_active}, \texttt{re\_inactive\_reason}, and the derived runtime
+state. This distinction shows that legacy probe-off RE and KD+RE rows were
+inactive because the RE path still depended on a disabled probe branch.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_re_active_vs_inactive_compare.png}
+\caption{Active versus inactive RE under probe-off comparison. Legacy
+probe-off RE rows that were previously treated as RE-enabled are separated from
+repaired active student-branch RE rows. The comparison highlights that
+numerical similarity does not imply semantic equivalence when the runtime state
+differs.}
+\label{fig:re_active_inactive}
+\end{figure}
+
+For the repaired active runs with full diagnostics, the RE branch is selected
+from the beginning of training, but the scheduled RE term first becomes
+effective at global iteration 2801, where it enters the total loss and
+produces non-zero RE gradients. Therefore, \texttt{re\_path\_status} alone
+should not be interpreted as evidence that RE is already active in
+optimization. Effective RE must be judged together with
+\texttt{re\_runtime\_first\_schedule\_active\_iter},
+\texttt{re\_runtime\_first\_in\_total\_loss\_iter}, and
+\texttt{re\_runtime\_first\_grad\_nonzero\_iter}. This runtime-aware audit is
+not a cosmetic bookkeeping change; it is necessary for fair interpretation of
+the RE experiments.
+
+\subsection{Additional Ablation Evidence}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig03_loss_decomposition_work_dirs_redet_decoupled_kdre_probe0_reactive_student.png}
+\caption{Loss decomposition for the repaired active KD+RE student-branch run.
+The supervised term decays smoothly, while KD-, RE-, and ratio-related
+components remain active across a substantial training window. This pattern is
+consistent with a setting in which auxiliary terms continue to influence the
+trajectory during later instability.}
+\label{fig:loss_decomp}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig04_schedule_ablation.png}
+\caption{Schedule ablation for the current KD+RE line. The standard schedule
+outperforms the delayed and stop25 alternatives in the currently available
+HRSC2016 evidence, indicating that schedule choice can materially affect
+stability.}
+\label{fig:schedule}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig05_ratio_gate_ablation.png}
+\caption{Ratio-gate ablation under the currently populated artifact set. The
+Gaussian gate yields a best mAP near 0.9013 over the available runs, whereas
+the alternative gate modes are not yet comparably populated in the current
+figure. The figure therefore supports gate relevance, but not a conclusive
+ordering among all gate choices.}
+\label{fig:gate}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig06_speed_accuracy_tradeoff.png}
+\caption{Speed-accuracy trade-off under the repository's current benchmark
+artifacts. The scatter includes both ReDet and earlier RetinaNet-family
+records and should be interpreted as supplementary context rather than a pure
+model-only microbenchmark comparison.}
+\label{fig:speed_acc}
+\end{figure}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{fig07_qualitative_grid.png}
+\caption{Qualitative oriented detection examples on HRSC2016. The selected
+cases emphasize elongated ships, dense layouts, and orientation-sensitive
+instances in which oriented localization is more informative than horizontal
+boxing. The figure is used to illustrate geometric suitability and typical
+behavior of the ReDet line rather than to claim universal visual superiority of
+any auxiliary mechanism.}
+\label{fig:qualitative}
+\end{figure*}
+
+The additional ablations reinforce a narrow but useful conclusion. KD remains
+reasonably stable under a fixed teacher, but is not yet the main performance
+driver. Schedule choice matters for the KD+RE line, which is consistent with
+the theoretical interpretation of delayed activation as an optimization
+mechanism rather than a guaranteed performance booster. The current gate
+figure supports the relevance of gating as an auxiliary-gradient stabilizer,
+but does not yet establish a final ordering among all gate variants. The
+speed-accuracy scatter is retained only as supplementary context because it
+mixes detector families and benchmark modes.
+
+\subsection{Additional Datasets (Placeholders)}
+
+\subsubsection{Dataset II}
+
+This subsection is intentionally left blank in the present Overleaf package.
+It will be filled after the corresponding experiments, structured exports,
+tables, and figures are completed.
+
+\subsubsection{Dataset III}
+
+This subsection is intentionally left blank in the present Overleaf package.
+It will be filled after the corresponding experiments, structured exports,
+tables, and figures are completed.
+
+\subsubsection{Cross-Dataset Discussion}
+
+Cross-dataset claims are intentionally deferred. The current manuscript is
+written so that the HRSC2016 section is complete and internally consistent,
+while the final cross-dataset comparison can be inserted later without
+rewriting the theoretical or runtime-aware interpretation.
+
+\section{Discussion}
+
+The present evidence supports a stability-oriented interpretation of the
+framework. First, the strongest empirical result on HRSC2016 comes from frozen
+teacher-student decoupling. This is fully consistent with the theoretical
+analysis, which proves exact elimination of teacher drift in the frozen-teacher
+setting. Second, KD is compatible with the fixed-teacher design and remains
+reasonably stable, but it should currently be described as supportive rather
+than decisive. Third, RE remains theoretically well motivated and now has
+runtime-audited active implementations, yet its empirical effect depends on
+where the constraint is attached. Probe-side RE is comparatively stable,
+whereas student-side RE is much more optimization-sensitive and currently
+fails to deliver a robust gain over decoupling.
+
+A useful negative finding of the current study is that merely activating RE is
+not sufficient for improvement; branch placement and optimization stability
+remain decisive. This makes the negative result informative rather than
+incidental, because it narrows the remaining question from ``does RE exist in
+the graph'' to ``where can RE be attached without destabilizing training.'' 
+
+This interpretation is also consistent with the mathematical note. The theory
+certifies exact removal of teacher drift and conditional surrogate-risk
+improvements, but it does not claim a universal mAP gain. The current
+experiments therefore complete the theory-experiment loop in a defensible way:
+they strongly support the decoupling claim, clarify the active-versus-inactive
+RE semantics, and show that the remaining RE question is not whether the
+branch exists, but whether a given branch placement yields stable optimization.
+
+\section{Conclusion}
+
+This paper presents a stability-oriented framework for oriented remote-sensing
+detection that combines frozen teacher-student decoupling, dual-view
+rotation-equivariant consistency, and optional probe supervision within a
+unified ReDet-style detector. The strongest current empirical conclusion on
+HRSC2016 is that frozen decoupling provides the most reliable gain. KD is a
+reasonably stable auxiliary signal under a fixed teacher but is not yet the
+main performance driver. RE has a clear theoretical motivation and can now be
+audited with runtime-aware semantics, but its empirical benefit is branch- and
+optimization-dependent. Probe-side RE remains stable, whereas student-side RE
+is currently much more sensitive. These findings justify a mechanism-first
+reading of the framework and provide a clean basis for extending the study to
+additional datasets.
+
+\appendices
+
+\section{Project Note}
+
+This Overleaf package intentionally leaves two dataset result sections blank so
+that the current HRSC2016 evidence can be written honestly without overstating
+unfinished experiments. The runtime-aware RE fields used in the paper are
+derived from the same structured export pipeline that generated the tables and
+figures in the accompanying artifact directory.
+
+\section*{Acknowledgment}
+
+This section is left as a placeholder for funding and collaboration
+acknowledgments.
+
+\end{document}

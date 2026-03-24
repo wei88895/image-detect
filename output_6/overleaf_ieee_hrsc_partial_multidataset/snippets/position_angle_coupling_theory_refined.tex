@@ -1,0 +1,143 @@
+\subsection{Aspect-Ratio-Aware Bidirectional Position-Angle Coupling}
+
+To better accommodate elongated oriented objects, we consider a refined
+geometry-aware auxiliary mechanism built on top of the coarse detector output
+\(\hat b^{(0)}=(\hat\xi^{(0)},\hat\theta^{(0)})\), where
+\(\hat\xi^{(0)}=(\hat p^{(0)},\hat u^{(0)})\) and
+\(\hat u^{(0)}=(\log \hat w^{(0)}, \log \hat h^{(0)})\). Rather than defining
+two circular full predictors, we introduce two detached residual refiners:
+\[
+\Delta \theta_{pa} = A\big(x,\operatorname{sg}(\hat\xi^{(0)})\big),
+\qquad
+\tilde\theta = \hat\theta^{(0)} \oplus \Delta \theta_{pa},
+\]
+\[
+\Delta \xi_{ap} = P\big(x,\operatorname{sg}(\hat\theta^{(0)})\big),
+\qquad
+\tilde\xi = \hat\xi^{(0)} + \Delta \xi_{ap},
+\]
+where \(\operatorname{sg}(\cdot)\) denotes stop-gradient. This formulation keeps
+the two auxiliary routes interpretable while avoiding harmful circular gradient
+coupling through the coarse prediction.
+
+Because oriented boxes are periodic in angle, we use the doubled-angle
+embedding
+\[
+e(\theta) := (\cos 2\theta, \sin 2\theta),
+\]
+and measure angular discrepancy by
+\[
+d_E(\theta_1,\theta_2)^2 := \|e(\theta_1)-e(\theta_2)\|_2^2.
+\]
+Let
+\[
+s=\min(w,h), \qquad r=\frac{\max(w,h)}{\min(w,h)}\ge 1,
+\]
+and define the normalized localization error
+\[
+\|\hat\xi-\xi\|_s^2
+:=
+\frac{\|\hat p-p\|_2^2}{s^2} + \|\hat u-u\|_2^2.
+\]
+The raw geometry analysis indicates that the normalized effect of angular error
+grows with elongation, but in practice we use a bounded monotone aspect-ratio
+proxy
+\[
+\omega(r) := 1 + \kappa \sigma\!\big(a(\log r - \log r_0)\big),
+\]
+so that \(1 \le \omega(r) \le 1+\kappa\).
+
+We then define
+\[
+L_{p\rightarrow a} := \|e(\tilde\theta)-e(\theta)\|_2^2,
+\qquad
+L_{a\rightarrow p} := \|\tilde\xi-\xi\|_s^2,
+\]
+and the cross-order consistency term
+\[
+L_{\mathrm{cons}}
+:=
+\|\tilde\xi-\hat\xi^{(0)}\|_s^2
++
+\|e(\tilde\theta)-e(\hat\theta^{(0)})\|_2^2.
+\]
+To avoid auxiliary collapse while still attenuating unreliable cases, we use a
+detached agreement score
+\[
+c := \exp\!\big(-\tau\,\operatorname{sg}(L_{\mathrm{cons}})\big)\in(0,1],
+\]
+and the lower-bounded gate
+\[
+g(c) := \rho + (1-\rho)c,
+\qquad
+0<\rho\le 1.
+\]
+The refined coupling loss is
+\[
+L_{\mathrm{couple}}
+:=
+\lambda_{pa}(r,c)L_{p\rightarrow a}
++
+\lambda_{ap}(r,c)L_{a\rightarrow p}
++
+\lambda_{\mathrm{cons}}(r,c)L_{\mathrm{cons}},
+\]
+with
+\[
+\lambda_{pa}(r,c)=\alpha_{pa}\omega(r)g(c),\quad
+\lambda_{ap}(r,c)=\alpha_{ap}g(c),\quad
+\lambda_{\mathrm{cons}}(r,c)=\alpha_{\mathrm{cons}}\omega(r)g(c).
+\]
+
+Define the bounded geometry surrogate
+\[
+G_\omega(b,\hat b^{(0)})
+:=
+\|\hat\xi^{(0)}-\xi\|_s^2
++
+\omega(r)\,\|e(\hat\theta^{(0)})-e(\theta)\|_2^2.
+\]
+
+\textbf{Proposition.}
+Assume \(\omega(r)\ge 1\) and \(g(c)\in[\rho,1]\) with \(0<\rho\le 1\). Then
+\[
+G_\omega(b,\hat b^{(0)})
+\le
+2L_{a\rightarrow p}
++
+2\omega(r)L_{p\rightarrow a}
++
+2\omega(r)L_{\mathrm{cons}}.
+\]
+Consequently, if
+\[
+\alpha_{ap}\rho \ge 2,\qquad
+\alpha_{pa}\rho \ge 2,\qquad
+\alpha_{\mathrm{cons}}\rho \ge 2,
+\]
+then \(G_\omega(b,\hat b^{(0)}) \le L_{\mathrm{couple}}\).
+
+\textit{Proof sketch.}
+Apply the triangle inequality to the localization term and to the
+doubled-angle embedding term:
+\[
+\|\hat\xi^{(0)}-\xi\|_s^2
+\le
+2\|\hat\xi^{(0)}-\tilde\xi\|_s^2 + 2\|\tilde\xi-\xi\|_s^2,
+\]
+\[
+\|e(\hat\theta^{(0)})-e(\theta)\|_2^2
+\le
+2\|e(\hat\theta^{(0)})-e(\tilde\theta)\|_2^2
++
+2\|e(\tilde\theta)-e(\theta)\|_2^2.
+\]
+Multiplying the second inequality by \(\omega(r)\), adding the first, and
+substituting the loss definitions yields the stated upper bound. Since
+\(g(c)\ge\rho\), the chosen coefficients make \(L_{\mathrm{couple}}\) dominate
+the right-hand side termwise.
+
+This result remains intentionally conservative. It does not imply universal
+AP/mAP gain. It only shows that the refined dynamic coupling is aligned with a
+bounded geometry surrogate that emphasizes angular reliability for elongated
+targets without introducing unbounded auxiliary weighting.

@@ -124,3 +124,22 @@ tmp
 
 # custom
 mmrotate/.mim
+
+# local experiment artifacts
+checkpoints/
+tmp_downloads/
+\!WORK_DIR_ROOT!/
+!output_6/
+output_1/
+output_2/
+output_3/
+output_4/
+output_5/
+output_6_1/
+output_*.zip
+!output_6/**
+output_6/*.zip
+output_6/*.log
+output_6/epoch_cache/
+output_6/semantics_logs/
+output_6/_*/

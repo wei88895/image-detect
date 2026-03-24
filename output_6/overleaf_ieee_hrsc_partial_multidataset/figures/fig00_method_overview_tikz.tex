@@ -1,0 +1,101 @@
+\begin{tikzpicture}[
+    font=\scriptsize,
+    >=Latex,
+    node distance=8mm and 8mm,
+    view/.style={
+        draw,
+        rounded corners=2pt,
+        thick,
+        align=center,
+        minimum width=2.9cm,
+        minimum height=0.95cm,
+        fill=orange!10
+    },
+    module/.style={
+        draw,
+        rounded corners=2pt,
+        thick,
+        align=center,
+        minimum width=2.9cm,
+        minimum height=1.0cm,
+        fill=blue!8
+    },
+    frozen/.style={
+        module,
+        fill=gray!18
+    },
+    aux/.style={
+        draw,
+        rounded corners=2pt,
+        thick,
+        align=center,
+        minimum width=2.8cm,
+        minimum height=0.9cm,
+        fill=green!10
+    },
+    loss/.style={
+        draw,
+        rounded corners=2pt,
+        thick,
+        align=center,
+        minimum width=2.8cm,
+        minimum height=0.9cm,
+        fill=red!8
+    },
+    control/.style={
+        draw,
+        rounded corners=2pt,
+        thick,
+        align=center,
+        minimum width=3.2cm,
+        minimum height=0.95cm,
+        fill=violet!10
+    },
+    arrow/.style={->, thick},
+    dashedarrow/.style={->, thick, dashed}
+]
+
+\node[view] (x) at (0, 0.5) {Canonical view\\$x$};
+\node[view] (xphi) at (0, -2.1) {Rotated view\\$x_{\phi}$ (\texttt{img\_phi})};
+
+\node[frozen] (teacher) at (3.9, 1.2) {Frozen teacher $T$\\canonical only};
+\node[module] (student) at (3.9, -0.4) {Trainable student $S$\\canonical + rotated};
+\node[aux] (probe) at (3.9, -2.6) {Optional probe $P$\\intermediate feature};
+
+\node[control] (gate) at (8.2, 2.2) {Gate + schedules\\auxiliary stability control};
+\node[loss] (kd) at (8.2, 1.0) {KD objective\\teacher $\rightarrow$ student};
+\node[loss] (sup) at (8.2, -0.4) {Main detection loss\\canonical supervision};
+\node[aux] (selector) at (8.2, -1.8) {RE target branch\\student \;|\; probe};
+\node[loss] (re) at (8.2, -3.0) {RE objective\\rotated-view consistency};
+\node[loss] (probeLoss) at (8.2, -4.2) {Probe loss\\early-feature supervision};
+
+\draw[arrow] (x.east) -- (teacher.west);
+\draw[arrow] (x.east) -- (student.west);
+\draw[arrow] (xphi.east) -- node[below, pos=0.45] {keep-shape rotate} (student.west);
+\draw[arrow] (student.south) -- (probe.north);
+
+\draw[arrow] (teacher.east) -- (kd.west);
+\draw[arrow] (student.east) -- (sup.west);
+\draw[arrow] (student.east) -- ++(0.7,0) |- (kd.west);
+\draw[arrow] (student.east) -- ++(0.7,0) |- (selector.west);
+\draw[dashedarrow] (probe.east) -- ++(0.7,0) |- (selector.west);
+\draw[arrow] (selector.south) -- (re.north);
+\draw[arrow] (probe.east) -- ++(0.7,0) |- (probeLoss.west);
+
+\draw[dashedarrow] (gate.south west) -- (kd.north);
+\draw[dashedarrow] (gate.south) -- (selector.north);
+\draw[dashedarrow] (gate.south east) -- (re.north);
+
+\begin{scope}[on background layer]
+    \node[
+        draw,
+        rounded corners=4pt,
+        dashed,
+        thick,
+        fit=(teacher)(student)(probe),
+        inner sep=7pt,
+        label={[font=\scriptsize]above:Decoupled detector branches}
+    ] {};
+\end{scope}
+
+\end{tikzpicture}

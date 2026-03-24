@@ -1,0 +1,27 @@
+{
+  "label_map": {
+    "redet_decoupled_probe0": "ReDet / decoupled / probe off / gate off",
+    "redet_decoupled_kd_probe0": "ReDet / kd / probe off",
+    "redet_decoupled_kdre_probe0": "ReDet / kd+re / probe off / RE inactive",
+    "redet_decoupled_kdre_probe0_diag_smoke": "ReDet / kd+re / probe off / RE inactive",
+    "redet_decoupled_kdre_probe0_reactive_student": "ReDet / kd+re / probe off / RE->student",
+    "redet_decoupled_kdre_probe0_diag_active_smoke": "ReDet / kd+re / probe off / delayed / RE inactive",
+    "redet_decoupled_kdre_probe0_re_audit": "ReDet / kd+re / probe off / delayed / RE inactive",
+    "redet_decoupled_kdre_probe0_re_student_smoke_v2": "ReDet / kd+re / probe off / delayed / RE->student",
+    "redet_ours_100e": "ReDet / kd+re / probe on / RE->probe",
+    "debug_front": "ReDet / kd+re / probe on / RE->probe",
+    "redet_decouple_kdre_probe1_retry_20260317_143908": "ReDet / kd+re / probe on / RE->probe",
+    "redet_plain_probe0": "ReDet / plain / probe off / gate off",
+    "redet_plain_probe0_debug2": "ReDet / plain / probe off / gate off",
+    "redet_decoupled_re_probe0": "ReDet / re / probe off / RE inactive",
+    "redet_decoupled_re_probe0_reactive_student": "ReDet / re / probe off / RE->student",
+    "redet_decoupled_re_probe0_re_audit": "ReDet / re / probe off / delayed / RE inactive",
+    "redet_decoupled_re_probe0_re_student_smoke": "ReDet / re / probe off / delayed / RE->student",
+    "redet_decoupled_re_probe0_re_student_smoke_v2": "ReDet / re / probe off / delayed / RE->student",
+    "redet_decoupled_re_probe1_reactive_probe": "ReDet / re / probe on / RE->probe",
+    "output_1": "RetinaNet / kd+re / probe on / RE->probe",
+    "output_2": "RetinaNet / kd+re / probe on / RE->probe",
+    "output_3": "RetinaNet / kd+re / probe on / stop25 / RE->probe",
+    "retinanet_reference": "RetinaNet / kd+re / probe on / stop25 / RE->probe"
+  }
+}

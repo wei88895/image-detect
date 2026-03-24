@@ -1,0 +1,33 @@
+{
+  "fig01": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig01_redet_main_ablation.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig01_redet_main_ablation.pdf"
+  ],
+  "fig02": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig02_map_vs_epoch_main_compare.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig02_map_vs_epoch_main_compare.pdf"
+  ],
+  "fig03": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig03_loss_decomposition_work_dirs_redet_decoupled_kdre_probe0_reactive_student.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig03_loss_decomposition_work_dirs_redet_decoupled_kdre_probe0_reactive_student.pdf"
+  ],
+  "fig04": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig04_schedule_ablation.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig04_schedule_ablation.pdf"
+  ],
+  "fig05": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig05_ratio_gate_ablation.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig05_ratio_gate_ablation.pdf",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig05b_gate_value_distribution_output_5_redet_decouple_kdre_probe1_retry_20260317_143908.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig05b_gate_value_distribution_output_5_redet_decouple_kdre_probe1_retry_20260317_143908.pdf"
+  ],
+  "fig06": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig06_speed_accuracy_tradeoff.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig06_speed_accuracy_tradeoff.pdf"
+  ],
+  "fig08": [],
+  "fig_re_active_vs_inactive_compare": [
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig_re_active_vs_inactive_compare.png",
+    "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures\\fig_re_active_vs_inactive_compare.pdf"
+  ]
+}

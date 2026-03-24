@@ -1,4 +1,7 @@
 # Copyright (c) OpenMMLab. All rights reserved.
+from typing import Sequence, Tuple, Union
+
+import cv2
 import numpy as np
 import torch
 
@@ -112,3 +115,93 @@ def distance2obb(points: torch.Tensor,
 
     angle_regular = norm_angle(angle, angle_version)
     return torch.cat([ctr, wh, angle_regular], dim=-1)
+
+
+def get_keep_shape_rotation_matrix(
+        img_shape: Sequence[int],
+        angle: float,
+        dtype: torch.dtype = torch.float32,
+        device: Union[str, torch.device, None] = None) -> torch.Tensor:
+    """Build the keep-shape rotation matrix used by ``mmcv.imrotate``.
+
+    The returned matrix rotates around ``((W - 1) / 2, (H - 1) / 2)`` and
+    keeps the image shape unchanged, which matches ``auto_bound=False``.
+
+    Args:
+        img_shape (Sequence[int]): Image shape in ``(h, w)`` or ``(h, w, c)``.
+        angle (float): Clockwise rotation angle in degrees.
+        dtype (torch.dtype): Output dtype. Defaults to ``torch.float32``.
+        device (str or torch.device, optional): Output device.
+
+    Returns:
+        Tensor: Homography matrix with shape ``(3, 3)``.
+    """
+    height, width = img_shape[:2]
+    center = ((width - 1) * 0.5, (height - 1) * 0.5)
+    rotation = cv2.getRotationMatrix2D(center, -float(angle), 1.0)
+    rotation = np.concatenate(
+        [rotation, np.array([[0., 0., 1.]], dtype=np.float32)], axis=0)
+    return torch.tensor(rotation, dtype=dtype, device=device)
+
+
+def regularize_rboxes(boxes: torch.Tensor,
+                      angle_version: str = 'le90') -> torch.Tensor:
+    """Regularize rotated boxes to a canonical angle representation."""
+    from .rotated_boxes import RotatedBoxes
+
+    regularized = RotatedBoxes(boxes.clone())
+    regularized.regularize_boxes(angle_version)
+    return regularized.tensor
+
+
+def rotate_rboxes_keep_shape(boxes: Union[torch.Tensor, object],
+                             img_shape: Sequence[int],
+                             angle: float,
+                             angle_version: str = 'le90') -> torch.Tensor:
+    """Rotate rotated boxes with the same geometry as keep-shape image rotate.
+
+    Args:
+        boxes (Tensor or RotatedBoxes): Boxes with shape ``(N, 5)``.
+        img_shape (Sequence[int]): Image shape in ``(h, w)`` or ``(h, w, c)``.
+        angle (float): Clockwise rotation angle in degrees.
+        angle_version (str): Angle regularization scheme.
+
+    Returns:
+        Tensor: Rotated boxes with shape ``(N, 5)``.
+    """
+    from .rotated_boxes import RotatedBoxes
+
+    tensor = boxes.tensor if hasattr(boxes, 'tensor') else boxes
+    if tensor.numel() == 0:
+        return tensor.clone()
+    rotation = get_keep_shape_rotation_matrix(
+        img_shape, angle, dtype=tensor.dtype, device=tensor.device)
+    rotated = RotatedBoxes(tensor.clone())
+    rotated.project_(rotation)
+    rotated.regularize_boxes(angle_version)
+    return rotated.tensor
+
+
+def filter_rboxes_inside(boxes: torch.Tensor,
+                         img_shape: Tuple[int, int],
+                         min_size: float = 1.) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Filter rotated boxes whose centers fall outside the image.
+
+    Args:
+        boxes (Tensor): Rotated boxes with shape ``(N, 5)``.
+        img_shape (Tuple[int, int]): Image shape in ``(h, w)``.
+        min_size (float): Minimum width / height to keep. Defaults to 1.
+
+    Returns:
+        tuple[Tensor, Tensor]: Filtered boxes and the boolean keep mask.
+    """
+    if boxes.numel() == 0:
+        keep = boxes.new_zeros((0, ), dtype=torch.bool)
+        return boxes, keep
+
+    height, width = img_shape[:2]
+    keep = (
+        (boxes[:, 0] >= 0) & (boxes[:, 0] < width) &
+        (boxes[:, 1] >= 0) & (boxes[:, 1] < height) &
+        (boxes[:, 2] >= min_size) & (boxes[:, 3] >= min_size))
+    return boxes[keep], keep

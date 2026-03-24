@@ -1,0 +1,27 @@
+{
+  "experiment": "redet_dota_decoupled_probe0",
+  "is_interim": true,
+  "stopped_early": true,
+  "validated_epochs": [
+    5,
+    10,
+    15,
+    20
+  ],
+  "validated_map": [
+    0.8225097060203552,
+    0.8348137736320496,
+    0.8395936489105225,
+    0.8387557864189148
+  ],
+  "best_validated_epoch": 15,
+  "best_validated_map": 0.8395936489105225,
+  "current_epoch_when_stopped": 25,
+  "current_iter_when_stopped": 4350,
+  "iters_per_epoch": 6400,
+  "current_partial_epoch_avg_loss": 1.4967425287356322,
+  "progress_ratio_over_100_epochs": 0.246796875,
+  "figure_progress": "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures_interim\\fig_dota_decoupled_probe0_interim_progress.png",
+  "figure_dualaxis": "C:\\Users\\26021\\Desktop\\mmrotate\\output_6\\paper_report_figures_interim\\fig_dota_decoupled_probe0_interim_loss_map_dualaxis.png",
+  "note": "Validated mAP is only available through epoch 20 because the run was stopped before epoch-25 validation completed."
+}

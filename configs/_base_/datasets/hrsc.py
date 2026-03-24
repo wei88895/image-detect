@@ -1,6 +1,8 @@
 # dataset settings
+import os.path as osp
+
 dataset_type = 'HRSCDataset'
-data_root = 'data/hrsc/'
+data_root = 'data/hrsc/' if osp.exists('data/hrsc') else 'data/hrsc2016/'
 backend_args = None
 
 train_pipeline = [

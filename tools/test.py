@@ -2,6 +2,9 @@
 import argparse
 import os
 import os.path as osp
+import sys
+
+sys.path.insert(0, osp.abspath(osp.join(osp.dirname(__file__), '..')))
 
 from mmdet.utils import register_all_modules as register_all_modules_mmdet
 from mmengine.config import Config, DictAction
@@ -81,7 +84,7 @@ def main():
     # register all modules in mmdet into the registries
     # do not init the default scope here because it will be init in the runner
     register_all_modules_mmdet(init_default_scope=False)
-    register_all_modules(init_default_scope=False)
+    register_all_modules()
 
     # load config
     cfg = Config.fromfile(args.config)

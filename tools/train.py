@@ -1,22 +1,31 @@
-# Copyright (c) OpenMMLab. All rights reserved.
 import argparse
 import logging
 import os
 import os.path as osp
+import sys
 
-from mmdet.utils import register_all_modules as register_all_modules_mmdet
+sys.path.insert(0, osp.abspath(osp.join(osp.dirname(__file__), '..')))
+
+# ---------------------------------------------------------------
+# 【🔥 核心修复补丁 🔥】
+# 强制导入 mmrotate 的核心组件，确保在 Runner 启动前完成注册。
+# 解决 "Failed to search registry with scope mmrotate" 的问题。
+# ---------------------------------------------------------------
+import mmrotate.registry  
+import mmrotate.models 
+from mmrotate.utils import register_all_modules 
+# ---------------------------------------------------------------
+
 from mmengine.config import Config, DictAction
 from mmengine.logging import print_log
-from mmengine.registry import RUNNERS
 from mmengine.runner import Runner
-
-from mmrotate.utils import register_all_modules
-
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Train a detector')
     parser.add_argument('config', help='train config file path')
     parser.add_argument('--work-dir', help='the dir to save logs and models')
+    parser.add_argument(
+        '--seed', type=int, default=None, help='random seed for reproducibility')
     parser.add_argument(
         '--amp',
         action='store_true',
@@ -45,30 +54,27 @@ def parse_args():
         choices=['none', 'pytorch', 'slurm', 'mpi'],
         default='none',
         help='job launcher')
-    # When using PyTorch version >= 2.0.0, the `torch.distributed.launch`
-    # will pass the `--local-rank` parameter to `tools/train.py` instead
-    # of `--local_rank`.
-    parser.add_argument('--local_rank', '--local-rank', type=int, default=0)
+    parser.add_argument('--local_rank', type=int, default=0)
     args = parser.parse_args()
     if 'LOCAL_RANK' not in os.environ:
         os.environ['LOCAL_RANK'] = str(args.local_rank)
-
     return args
 
 
 def main():
     args = parse_args()
 
-    # register all modules in mmdet into the registries
-    # do not init the default scope here because it will be init in the runner
-    register_all_modules_mmdet(init_default_scope=False)
-    register_all_modules(init_default_scope=False)
+    # 【🔥 关键调用 🔥】
+    # 手动触发 mmrotate 的所有模块注册
+    register_all_modules()
 
     # load config
     cfg = Config.fromfile(args.config)
     cfg.launcher = args.launcher
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
+    if args.seed is not None:
+        cfg.randomness = dict(seed=args.seed)
 
     # work_dir is determined in this priority: CLI > segment in file > filename
     if args.work_dir is not None:
@@ -98,23 +104,23 @@ def main():
     if args.auto_scale_lr:
         if 'auto_scale_lr' in cfg and \
                 'enable' in cfg.auto_scale_lr and \
-                'base_batch_size' in cfg.auto_scale_lr:
-            cfg.auto_scale_lr.enable = True
+                cfg.auto_scale_lr.enable:
+            print_log(
+                ' `auto_scale_lr` is already enabled in your config.',
+                logger='current',
+                level=logging.WARNING)
         else:
-            raise RuntimeError('Can not find "auto_scale_lr" or '
-                               '"auto_scale_lr.enable" or '
-                               '"auto_scale_lr.base_batch_size" in your'
-                               ' configuration file.')
+            cfg.auto_scale_lr = dict(enable=True)
 
-    cfg.resume = args.resume
+    if args.resume:
+        cfg.resume = True
 
     # build the runner from config
     if 'runner_type' not in cfg:
         # build the default runner
         runner = Runner.from_cfg(cfg)
     else:
-        # build customized runner from the registry
-        # if 'runner_type' is set in the cfg
+        # build customized runner from the registry, if 'runner_type' is set
         runner = RUNNERS.build(cfg)
 
     # start training
