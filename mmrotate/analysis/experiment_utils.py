@@ -70,6 +70,16 @@ def find_latest_scalars_file(work_dir: str | Path) -> Optional[Path]:
     return sorted(candidates, key=lambda path: path.stat().st_mtime)[-1]
 
 
+def find_all_scalars_files(work_dir: str | Path) -> List[Path]:
+    work_dir = Path(work_dir)
+    candidates = list(work_dir.glob('*/vis_data/scalars.json'))
+    candidates += list(work_dir.glob('vis_data/scalars.json'))
+    seen = {}
+    for path in candidates:
+        seen[str(path.resolve())] = path
+    return sorted(seen.values(), key=lambda path: path.stat().st_mtime)
+
+
 def find_config_file(work_dir: str | Path) -> Optional[Path]:
     work_dir = Path(work_dir)
     root_candidates = [
@@ -197,6 +207,22 @@ def aggregate_epoch_metrics(records: Iterable[Dict[str, Any]],
                 're_pseudo_instances_total'),
             re_pseudo_positive_images=mean_fields.get(
                 're_pseudo_positive_images'),
+            coupling_pa_loss=mean_fields.get('loss_coupling_pa'),
+            coupling_ap_loss=mean_fields.get('loss_coupling_ap'),
+            coupling_cons_loss=mean_fields.get('loss_coupling_cons'),
+            coupling_loss=_sum_matching(mean_fields, ('loss_coupling_', )),
+            coupling_loss_raw=mean_fields.get('coupling_loss_raw'),
+            coupling_loss_pre_gate=mean_fields.get('coupling_loss_pre_gate'),
+            coupling_loss_weighted=mean_fields.get('coupling_loss_weighted'),
+            coupling_scale_unclamped=mean_fields.get(
+                'coupling_scale_unclamped'),
+            coupling_scale=mean_fields.get('coupling_scale'),
+            coupling_samples=mean_fields.get('coupling_samples'),
+            coupling_gate_mean=mean_fields.get('coupling_gate_mean'),
+            coupling_gate_min=mean_fields.get('coupling_gate_min'),
+            coupling_omega_mean=mean_fields.get('coupling_omega_mean'),
+            coupling_aspect_ratio_mean=mean_fields.get(
+                'coupling_aspect_ratio_mean'),
             probe_loss=_sum_matching(mean_fields, ('loss_probe_', )),
             ratio_penalty=mean_fields.get('loss_ratio_pen'),
             ratio_weight=mean_fields.get('ratio_weight'),
@@ -339,7 +365,10 @@ def _infer_model_flags(cfg: Config) -> Dict[str, Any]:
     if model_type == 'ReDetSelfDistillRE':
         kd_cfg = model_cfg.get('kd_cfg', {})
         re_cfg = model_cfg.get('re_consistency_cfg', {})
+        coupling_cfg = model_cfg.get('coupling_cfg', {})
+        teacher_stability_cfg = model_cfg.get('teacher_stability_cfg', {})
         use_re = bool(model_cfg.get('use_re', True))
+        use_coupling = bool(model_cfg.get('use_coupling', False))
         probe_enabled = bool(model_cfg.get('probe_enabled', True))
         re_target_branch = model_cfg.get('re_target_branch', 'probe')
         if not use_re:
@@ -356,6 +385,21 @@ def _infer_model_flags(cfg: Config) -> Dict[str, Any]:
                 'use_teacher_student_decouple', True),
             use_kd=model_cfg.get('use_kd', True),
             use_re=use_re,
+            use_coupling=use_coupling,
+            teacher_stability_enabled=teacher_stability_cfg.get(
+                'enabled', False),
+            teacher_release_enabled=teacher_stability_cfg.get(
+                'release_enabled', True),
+            teacher_stability_bootstrap_mode=teacher_stability_cfg.get(
+                'bootstrap_mode', 'frozen_teacher'),
+            teacher_stability_min_anchor_iter=teacher_stability_cfg.get(
+                'min_anchor_iter', 0),
+            teacher_stability_downturn_margin=teacher_stability_cfg.get(
+                'downturn_margin', 0.01),
+            teacher_stability_downturn_patience=teacher_stability_cfg.get(
+                'downturn_patience', 10),
+            teacher_stability_release_base_momentum=teacher_stability_cfg.get(
+                'release_base_momentum', 0.999),
             probe_enabled=probe_enabled,
             re_target_branch=re_target_branch,
             re_requested=use_re,
@@ -377,11 +421,22 @@ def _infer_model_flags(cfg: Config) -> Dict[str, Any]:
             kd_start_epoch=kd_cfg.get('start_epoch', 1),
             kd_stop_epoch=kd_cfg.get('stop_epoch', kd_cfg.get('end_epoch')),
             re_start_epoch=re_cfg.get('start_epoch', 1),
-            re_stop_epoch=re_cfg.get('stop_epoch', re_cfg.get('end_epoch')))
+            re_stop_epoch=re_cfg.get('stop_epoch', re_cfg.get('end_epoch')),
+            coupling_start_epoch=coupling_cfg.get('start_epoch', 1),
+            coupling_stop_epoch=coupling_cfg.get(
+                'stop_epoch', coupling_cfg.get('end_epoch')))
     return dict(
         use_teacher_student_decouple=False,
         use_kd=False,
         use_re=False,
+        use_coupling=False,
+        teacher_stability_enabled=False,
+        teacher_release_enabled=False,
+        teacher_stability_bootstrap_mode='frozen_teacher',
+        teacher_stability_min_anchor_iter=0,
+        teacher_stability_downturn_margin=0.01,
+        teacher_stability_downturn_patience=10,
+        teacher_stability_release_base_momentum=0.999,
         probe_enabled=False,
         re_target_branch='probe',
         re_requested=False,
@@ -400,7 +455,9 @@ def _infer_model_flags(cfg: Config) -> Dict[str, Any]:
         kd_start_epoch=None,
         kd_stop_epoch=None,
         re_start_epoch=None,
-        re_stop_epoch=None)
+        re_stop_epoch=None,
+        coupling_start_epoch=None,
+        coupling_stop_epoch=None)
 
 
 def infer_experiment_metadata(cfg: Config,
@@ -471,6 +528,7 @@ def analyze_grad_topology(model: torch.nn.Module) -> Dict[str, Any]:
     student = getattr(model, 'student', None)
     probe_neck = getattr(model, 'probe_neck', None)
     probe_head = getattr(model, 'probe_head', None)
+    teacher_momentum = getattr(model, 'teacher_momentum', None)
 
     teacher_param_ids = {}
     if teacher is not None:
@@ -505,12 +563,17 @@ def analyze_grad_topology(model: torch.nn.Module) -> Dict[str, Any]:
         model_type=model.__class__.__name__,
         has_teacher=teacher is not None,
         teacher=_param_stats(teacher),
+        teacher_momentum=_param_stats(teacher_momentum),
         student=_param_stats(student),
         probe_neck=_param_stats(probe_neck),
         probe_head=_param_stats(probe_head),
         probe_detach_backbone=getattr(model, 'probe_detach_backbone', None),
         kd_targets_detached=bool(getattr(model, 'use_kd', False)),
         re_targets_detached=bool(getattr(model, 'use_re', False)),
+        teacher_stability_enabled=bool(
+            getattr(model, 'teacher_stability_enabled', False)),
+        teacher_release_enabled=bool(
+            getattr(model, 'teacher_release_enabled', False)),
         teacher_bn_states=bn_train_states,
         trainable_roots=trainable_roots,
         shared_parameter_refs=shared_params,
@@ -524,12 +587,16 @@ def format_grad_topology_text(info: Dict[str, Any]) -> str:
         f"teacher.requires_grad_all_false: "
         f"{info.get('teacher', {}).get('requires_grad_all_false')}",
         f"teacher.trainable_params: {info.get('teacher', {}).get('trainable_params')}",
+        f"teacher_momentum.trainable_params: "
+        f"{info.get('teacher_momentum', {}).get('trainable_params')}",
         f"student.trainable_params: {info.get('student', {}).get('trainable_params')}",
         f"probe_neck.trainable_params: {info.get('probe_neck', {}).get('trainable_params')}",
         f"probe_head.trainable_params: {info.get('probe_head', {}).get('trainable_params')}",
         f"probe_detach_backbone: {info.get('probe_detach_backbone')}",
         f"kd_targets_detached: {info.get('kd_targets_detached')}",
         f"re_targets_detached: {info.get('re_targets_detached')}",
+        f"teacher_stability_enabled: {info.get('teacher_stability_enabled')}",
+        f"teacher_release_enabled: {info.get('teacher_release_enabled')}",
         f"shared_parameter_count: {info.get('shared_parameter_count')}",
     ]
     if info.get('trainable_roots'):
@@ -576,6 +643,41 @@ def _read_csv_rows(path: Path) -> List[Dict[str, Any]]:
         return list(csv.DictReader(file))
 
 
+def _load_existing_epoch_rows(work_dir: Path) -> List[Dict[str, Any]]:
+    metrics_json = load_json(work_dir / 'metrics_epoch.json')
+    if isinstance(metrics_json, dict) and isinstance(metrics_json.get('epochs'), list):
+        return [dict(row) for row in metrics_json['epochs']]
+    return _read_csv_rows(work_dir / 'metrics_epoch.csv')
+
+
+def _merge_epoch_rows(existing_rows: List[Dict[str, Any]],
+                      new_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by_epoch: Dict[int, Dict[str, Any]] = {}
+
+    def _normalized_epoch(row: Dict[str, Any]) -> Optional[int]:
+        value = row.get('epoch')
+        if value is None:
+            return None
+        try:
+            return int(float(value))
+        except Exception:
+            return None
+
+    for source_rows in (existing_rows, new_rows):
+        for row in source_rows:
+            epoch = _normalized_epoch(row)
+            if epoch is None:
+                continue
+            merged = {}
+            if epoch in by_epoch:
+                merged.update(by_epoch[epoch])
+            merged.update(dict(row))
+            merged['epoch'] = epoch
+            by_epoch[epoch] = merged
+
+    return [by_epoch[epoch] for epoch in sorted(by_epoch)]
+
+
 def _parse_bool_text(value: Any) -> Optional[bool]:
     if value in (True, 'True', 'true', '1', 1):
         return True
@@ -606,6 +708,13 @@ def _first_true_iter(rows: List[Dict[str, Any]], predicate) -> Optional[int]:
             return _parse_int_text(row.get('global_iter')) or \
                 _parse_int_text(row.get('iter')) or \
                 _parse_int_text(row.get('epoch'))
+    return None
+
+
+def _first_true_row(rows: List[Dict[str, Any]], predicate) -> Optional[Dict[str, Any]]:
+    for row in rows:
+        if predicate(row):
+            return row
     return None
 
 
@@ -721,6 +830,130 @@ def summarize_re_runtime(work_dir: str | Path,
         if gradient_rows or gate_rows else None)
 
 
+def summarize_teacher_stability_runtime(
+        work_dir: str | Path, metadata: Dict[str, Any]) -> Dict[str, Any]:
+    work_dir = Path(work_dir)
+    stability_rows = _read_csv_rows(work_dir / 'teacher_stability_diagnostics.csv')
+
+    enabled = _parse_bool_text(metadata.get('teacher_stability_enabled'))
+    release_enabled = _parse_bool_text(metadata.get('teacher_release_enabled'))
+
+    if enabled is not True:
+        return dict(
+            teacher_stability_runtime_state='not_requested',
+            teacher_stability_anchor_ever_active=False,
+            teacher_stability_release_ever_active=False,
+            teacher_stability_momentum_used_ever=False,
+            teacher_stability_first_anchor_iter=None,
+            teacher_stability_first_release_iter=None,
+            teacher_stability_first_momentum_re_iter=None,
+            teacher_stability_release_gate_max=None,
+            teacher_stability_release_gate_mean=None,
+            teacher_stability_anchor_source=None,
+            teacher_stability_anchor_reason=None,
+            teacher_stability_runtime_rows=0,
+            teacher_stability_runtime_source=None)
+
+    if not stability_rows:
+        return dict(
+            teacher_stability_runtime_state='enabled_no_diagnostics',
+            teacher_stability_anchor_ever_active=None,
+            teacher_stability_release_ever_active=None,
+            teacher_stability_momentum_used_ever=None,
+            teacher_stability_first_momentum_iter=None,
+            teacher_stability_first_anchor_iter=None,
+            teacher_stability_first_anchor_epoch=None,
+            teacher_stability_first_release_iter=None,
+            teacher_stability_first_momentum_re_iter=None,
+            teacher_stability_release_gate_max=None,
+            teacher_stability_release_gate_mean=None,
+            teacher_stability_anchor_source=metadata.get('teacher_anchor_source'),
+            teacher_stability_anchor_reason=metadata.get('teacher_anchor_reason'),
+            teacher_stability_runtime_rows=0,
+            teacher_stability_runtime_source=None)
+
+    def _anchor_effective(row: Dict[str, Any]) -> bool:
+        pending_applied = _parse_bool_text(
+            row.get('teacher_anchor_pending_applied'))
+        if pending_applied is True:
+            return True
+        active = _parse_bool_text(row.get('teacher_anchor_active')) is True
+        anchor_iter = _parse_int_text(row.get('teacher_anchor_iter')) or 0
+        return active and anchor_iter > 0
+
+    anchor_ever_active = any(_anchor_effective(row) for row in stability_rows)
+    first_anchor_row = _first_true_row(stability_rows, _anchor_effective)
+    first_anchor_iter = None
+    first_anchor_epoch = None
+    if first_anchor_row is not None:
+        first_anchor_iter = _parse_int_text(first_anchor_row.get('global_iter')) or \
+            _parse_int_text(first_anchor_row.get('iter')) or \
+            _parse_int_text(first_anchor_row.get('teacher_anchor_iter')) or \
+            _parse_int_text(first_anchor_row.get('epoch'))
+        first_anchor_epoch = _parse_int_text(
+            first_anchor_row.get('teacher_anchor_epoch')) or \
+            _parse_int_text(first_anchor_row.get('epoch'))
+    first_release_iter = _first_true_iter(
+        stability_rows,
+        lambda row: (_parse_float_text(row.get('teacher_release_gate')) or 0.0)
+        > 1e-12)
+    first_momentum_iter = _first_true_iter(
+        stability_rows,
+        lambda row: (_parse_float_text(
+            row.get('teacher_kd_momentum_weight')) or 0.0) > 1e-12 or
+        str(row.get('teacher_re_teacher_role') or '').strip().lower()
+        == 'momentum')
+    first_momentum_re_iter = _first_true_iter(
+        stability_rows,
+        lambda row: str(row.get('teacher_re_teacher_role') or '').strip().lower()
+        == 'momentum')
+
+    release_values = [
+        float(value) for value in (
+            _parse_float_text(row.get('teacher_release_gate'))
+            for row in stability_rows)
+        if value is not None
+    ]
+    release_gate_max = max(release_values) if release_values else None
+    release_gate_mean = (sum(release_values) / len(release_values)
+                         if release_values else None)
+    release_ever_active = first_release_iter is not None
+    momentum_used_ever = first_momentum_iter is not None
+
+    anchor_rows = [row for row in stability_rows if _anchor_effective(row)]
+    anchor_source = None
+    anchor_reason = None
+    if anchor_rows:
+        anchor_source = anchor_rows[0].get('teacher_anchor_source')
+        anchor_reason = anchor_rows[0].get('teacher_anchor_reason')
+
+    if anchor_ever_active is not True:
+        runtime_state = 'bootstrap_only'
+    elif release_enabled is not True or release_ever_active is not True:
+        runtime_state = 'anchor_only'
+    elif momentum_used_ever is not True:
+        runtime_state = 'anchor_release_no_momentum_route'
+    else:
+        runtime_state = 'anchor_release_active'
+
+    return dict(
+        teacher_stability_runtime_state=runtime_state,
+        teacher_stability_anchor_ever_active=anchor_ever_active,
+        teacher_stability_release_ever_active=release_ever_active,
+        teacher_stability_momentum_used_ever=momentum_used_ever,
+        teacher_stability_first_momentum_iter=first_momentum_iter,
+        teacher_stability_first_anchor_iter=first_anchor_iter,
+        teacher_stability_first_anchor_epoch=first_anchor_epoch,
+        teacher_stability_first_release_iter=first_release_iter,
+        teacher_stability_first_momentum_re_iter=first_momentum_re_iter,
+        teacher_stability_release_gate_max=release_gate_max,
+        teacher_stability_release_gate_mean=release_gate_mean,
+        teacher_stability_anchor_source=anchor_source,
+        teacher_stability_anchor_reason=anchor_reason,
+        teacher_stability_runtime_rows=len(stability_rows),
+        teacher_stability_runtime_source=str(work_dir.resolve()))
+
+
 def build_final_summary(metadata: Dict[str, Any],
                         epoch_rows: List[Dict[str, Any]],
                         work_dir: str | Path,
@@ -745,6 +978,38 @@ def build_final_summary(metadata: Dict[str, Any],
     re_runtime_summary = summarize_re_runtime(work_dir, metadata)
     summary['re_runtime_summary'] = re_runtime_summary
     summary.update(re_runtime_summary)
+    teacher_stability_runtime = summarize_teacher_stability_runtime(
+        work_dir, metadata)
+    summary['teacher_stability_runtime'] = teacher_stability_runtime
+    summary.update(teacher_stability_runtime)
+    effective_anchor_iter = teacher_stability_runtime.get(
+        'teacher_stability_first_anchor_iter')
+    effective_anchor_epoch = teacher_stability_runtime.get(
+        'teacher_stability_first_anchor_epoch')
+    effective_anchor_source = teacher_stability_runtime.get(
+        'teacher_stability_anchor_source')
+    effective_anchor_reason = teacher_stability_runtime.get(
+        'teacher_stability_anchor_reason')
+    if effective_anchor_iter is not None:
+        raw_anchor_iter = summary.get('teacher_anchor_iter')
+        if raw_anchor_iter != effective_anchor_iter:
+            summary['teacher_anchor_iter_raw'] = raw_anchor_iter
+        summary['teacher_anchor_iter'] = effective_anchor_iter
+    if effective_anchor_epoch is not None:
+        raw_anchor_epoch = summary.get('teacher_anchor_epoch')
+        if raw_anchor_epoch != effective_anchor_epoch:
+            summary['teacher_anchor_epoch_raw'] = raw_anchor_epoch
+        summary['teacher_anchor_epoch'] = effective_anchor_epoch
+    if effective_anchor_source is not None:
+        raw_anchor_source = summary.get('teacher_anchor_source')
+        if raw_anchor_source != effective_anchor_source:
+            summary['teacher_anchor_source_raw'] = raw_anchor_source
+        summary['teacher_anchor_source'] = effective_anchor_source
+    if effective_anchor_reason is not None:
+        raw_anchor_reason = summary.get('teacher_anchor_reason')
+        if raw_anchor_reason != effective_anchor_reason:
+            summary['teacher_anchor_reason_raw'] = raw_anchor_reason
+        summary['teacher_anchor_reason'] = effective_anchor_reason
 
     if speed_payload:
         summary['speed'] = speed_payload
@@ -788,16 +1053,23 @@ def export_experiment_artifacts(work_dir: str | Path,
             format_grad_topology_text(topology), encoding='utf-8')
 
     epoch_rows: List[Dict[str, Any]] = []
-    scalars_path = find_latest_scalars_file(work_dir)
-    if scalars_path is not None:
-        records = load_scalar_records(scalars_path)
+    existing_epoch_rows = _load_existing_epoch_rows(work_dir)
+    scalars_paths = find_all_scalars_files(work_dir)
+    if scalars_paths:
+        records: List[Dict[str, Any]] = []
+        for scalars_path in scalars_paths:
+            records.extend(load_scalar_records(scalars_path))
         epoch_rows = aggregate_epoch_metrics(
             records,
             val_equals_test=bool(metadata.get('val_equals_test_protocol')))
+        epoch_rows = _merge_epoch_rows(existing_epoch_rows, epoch_rows)
         write_json(work_dir / 'metrics_epoch.json',
-                   dict(scalars_path=str(scalars_path.resolve()),
+                   dict(scalars_path=str(scalars_paths[-1].resolve()),
+                        scalars_paths=[str(path.resolve()) for path in scalars_paths],
                         epochs=epoch_rows))
         write_csv(work_dir / 'metrics_epoch.csv', epoch_rows)
+    elif existing_epoch_rows:
+        epoch_rows = existing_epoch_rows
 
     summary = build_final_summary(metadata, epoch_rows, work_dir, speed_payload)
     write_json(work_dir / 'final_summary.json', summary)

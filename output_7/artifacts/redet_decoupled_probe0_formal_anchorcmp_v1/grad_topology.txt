@@ -1,0 +1,17 @@
+model_type: ReDetSelfDistillRE
+has_teacher: True
+teacher.requires_grad_all_false: True
+teacher.trainable_params: 0
+teacher_momentum.trainable_params: 0
+student.trainable_params: 31539613
+probe_neck.trainable_params: 0
+probe_head.trainable_params: 0
+probe_detach_backbone: True
+kd_targets_detached: False
+re_targets_detached: False
+teacher_stability_enabled: False
+teacher_release_enabled: False
+shared_parameter_count: 0
+trainable_roots:
+  - student: 31539613
+teacher_bn_training_modules: 0

@@ -1,0 +1,72 @@
+[
+  {
+    "label": "frozen_decoupled_baseline",
+    "experiment_name": "redet_decoupled_probe0_formal_anchorcmp_v1",
+    "teacher_stability_enabled": false,
+    "teacher_stability_runtime_state": "not_requested",
+    "use_kd": false,
+    "use_re": false,
+    "use_coupling": false,
+    "re_target_branch": "probe",
+    "best_mAP": 0.9045585989952087,
+    "best_epoch": 35,
+    "final_mAP": 0.901710569858551,
+    "final_epoch": 100
+  },
+  {
+    "label": "anchor_release_baseline",
+    "experiment_name": "redet_anchor_release_probe0_formal_v1",
+    "teacher_stability_enabled": true,
+    "teacher_stability_runtime_state": "anchor_release_no_momentum_route",
+    "use_kd": false,
+    "use_re": false,
+    "use_coupling": false,
+    "re_target_branch": "probe",
+    "best_mAP": 0.9046790599822998,
+    "best_epoch": 35,
+    "final_mAP": 0.902529776096344,
+    "final_epoch": 100
+  },
+  {
+    "label": "anchor_release_kd",
+    "experiment_name": "redet_anchor_release_kd_probe0_formal_v1",
+    "teacher_stability_enabled": true,
+    "teacher_stability_runtime_state": "anchor_release_active",
+    "use_kd": true,
+    "use_re": false,
+    "use_coupling": false,
+    "re_target_branch": "probe",
+    "best_mAP": 0.9019474387168884,
+    "best_epoch": 20,
+    "final_mAP": 0.8991150259971619,
+    "final_epoch": 100
+  },
+  {
+    "label": "frozen_decoupled_kdre_student",
+    "experiment_name": "redet_hrsc_decoupled_kdre_probe0_reactive_student_formal_v1",
+    "teacher_stability_enabled": false,
+    "teacher_stability_runtime_state": "not_requested",
+    "use_kd": true,
+    "use_re": true,
+    "use_coupling": false,
+    "re_target_branch": "student",
+    "best_mAP": 0.9012987017631531,
+    "best_epoch": 85,
+    "final_mAP": 0.8915016651153564,
+    "final_epoch": 100
+  },
+  {
+    "label": "frozen_decoupled_kdre_coupling_student",
+    "experiment_name": "redet_hrsc_decoupled_kdre_coupling_probe0_reactive_student_formal_v1",
+    "teacher_stability_enabled": false,
+    "teacher_stability_runtime_state": "not_requested",
+    "use_kd": true,
+    "use_re": true,
+    "use_coupling": true,
+    "re_target_branch": "student",
+    "best_mAP": 0.9003822803497314,
+    "best_epoch": 10,
+    "final_mAP": 0.808784544467926,
+    "final_epoch": 100
+  }
+]

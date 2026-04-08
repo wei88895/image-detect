@@ -105,6 +105,7 @@ class DiagnosticsArtifactHook(Hook):
             'gradient': 'gradient_diagnostics.csv',
             'gate': 'gate_diagnostics.csv',
             'teacher_student': 'teacher_student_diagnostics.csv',
+            'teacher_stability': 'teacher_stability_diagnostics.csv',
         }
         for name, payload in rows.items():
             filename = path_map.get(name)

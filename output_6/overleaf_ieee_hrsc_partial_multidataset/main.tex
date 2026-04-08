@@ -68,19 +68,21 @@ Oriented object detection in remote sensing aims to localize and classify
 targets whose geometry cannot be represented adequately by horizontal boxes.
 Ships, aircraft, and vehicles in aerial imagery often exhibit arbitrary
 orientation, large aspect ratio variation, and dense spatial arrangement,
-making both geometric modeling and optimization stability important. A
+making both geometric modeling and optimization stability important
+\cite{dota2018,roiTransformer2019,orientedRCNN2021,reDet2021}. A
 detector for this task must not only predict category and location, but must
 also remain robust to substantial rotational variation in the image plane.
 
 Three ideas are especially relevant in this setting. First,
 self-distillation and teacher-guided distillation can provide supervisory
-signals richer than the main detection loss alone. Second, transformed-view
+signals richer than the main detection loss alone
+\cite{hintonKD2015,fitNets2015,ofd2019,fgd2022}. Second, transformed-view
 consistency is a natural mechanism for constraining prediction behavior under
-geometric perturbation. Third, intermediate supervision through a probe branch
+geometric perturbation \cite{gcnn2016,orn2017,meanTeacher2017}. Third, intermediate supervision through a probe branch
 can influence earlier representations and expose opportunities for
-deployment-time early exit. In practice, however, these mechanisms do not
+deployment-time early exit \cite{dsn2015,branchyNet2017}. In practice, however, these mechanisms do not
 behave independently. They interact through the detector topology, the
-gradient path, and the temporal schedule of auxiliary losses.
+gradient path, and the temporal schedule of auxiliary losses \cite{gradNorm2018}.
 
 The starting point of this work was a practical failure mode rather than an
 abstract design preference. In early shared-backbone self-distillation
@@ -101,7 +103,7 @@ supervision on the canonical image, and a dual-view keep-shape rotated image
 is used to impose rotation-equivariant consistency. An optional probe head is
 attached to an intermediate feature stage, and the influence of auxiliary
 objectives is controlled through ratio gating and delayed or truncated
-schedules. Rather than claiming that any single auxiliary loss universally
+schedules \cite{reDet2021,mmrotate2022}. Rather than claiming that any single auxiliary loss universally
 increases mAP, we analyze how these components change the optimization
 geometry and when they are empirically beneficial.
 
@@ -146,7 +148,8 @@ oriented detection in order to better represent arbitrarily rotated targets.
 Compared with horizontal boxes, oriented boxes capture object pose more
 precisely and reduce background redundancy. Modern oriented detectors improve
 the task through angle parameterization, feature alignment, rotation-aware
-architectures, and oriented region-based pipelines such as ReDet. These works
+architectures, and oriented region-based pipelines such as ReDet
+\cite{roiTransformer2019,glidingVertex2021,scrDet2019,s2aNet2022,r3det2021,csl2020,gwd2021,orientedRCNN2021,reDet2021}. Benchmark and toolbox infrastructure such as DOTA and MMRotate have also accelerated reproducible comparison in this area \cite{dota2018,mmrotate2022}. These works
 show that detector topology matters substantially in oriented detection, and
 this observation is directly relevant to the present study because auxiliary
 objectives do not act independently of the underlying architecture.
@@ -157,7 +160,8 @@ Consistency learning has been widely used to encourage prediction invariance
 or equivariance across perturbations. In oriented detection, rotation is an
 intrinsic property of the task rather than a nuisance transformation. Prior
 work has used rotation-aware consistency in semi-supervised learning,
-pseudo-label refinement, and domain generalization. The present work differs
+pseudo-label refinement, and domain generalization
+\cite{gcnn2016,orn2017,meanTeacher2017,unbiasedTeacher2021,softTeacher2021}. The present work differs
 in that it studies dual-view RE inside a fully supervised oriented detector
 with a frozen teacher-student design and explicit runtime auditing of whether
 RE is actually effective.
@@ -167,7 +171,7 @@ RE is actually effective.
 Knowledge distillation has been widely studied in detection through logit,
 feature, localization, and auxiliary-head supervision. Related lines on
 self-distillation often rely on internal teacher-like branches or multi-head
-architectures. However, these approaches may still suffer from a shared-target
+architectures \cite{hintonKD2015,fitNets2015,byot2019,ofd2019,fgd2022,locDist2022}. However, these approaches may still suffer from a shared-target
 instability if the teacher representation is not structurally isolated from
 the gradients it is supposed to supervise. Our work highlights this
 instability and uses explicit teacher freezing and decoupling to remove it.
@@ -178,7 +182,9 @@ The present paper does not simply add another auxiliary loss to an oriented
 detector. Instead, it reorganizes self-distillation, RE, probe supervision,
 gating, and schedule control into a single stability-oriented framework. It
 is therefore complementary to prior work on oriented detection, consistency
-learning, and distillation, while focusing more explicitly on optimization
+learning, and distillation, while drawing practical inspiration from
+deep supervision, early-exit design, and adaptive loss balancing
+\cite{dsn2015,branchyNet2017,gradNorm2018}, and focusing more explicitly on optimization
 well-posedness and runtime semantics.
 
 \section{Methodology}
@@ -200,7 +206,7 @@ processes the canonical view and produces stable targets for KD. The student
 processes both the canonical and rotated views. The rotated view is generated
 through a keep-shape rotation transform so that it can be integrated into the
 existing oriented detection pipeline without changing the input canvas size or
-the data protocol.
+the data protocol \cite{reDet2021,mmrotate2022}.
 
 Figure~\ref{fig:method_overview} summarizes the framework at the structural
 level. The emphasis is on branch semantics rather than implementation detail:
@@ -258,7 +264,7 @@ L_{\text{KD}} = \lambda_c L_{\text{cls}} + \lambda_b L_{\text{box}}
 + \lambda_{\theta} L_{\text{ang}} + \lambda_f L_{\text{feat}},
 \end{equation}
 where the components denote classification, box, angle, and feature-level
-distillation. The purpose is to pull the student toward a fixed and
+distillation \cite{hintonKD2015,fitNets2015,ofd2019,fgd2022}. The purpose is to pull the student toward a fixed and
 informative teacher, not toward a moving branch whose own representation is
 simultaneously altered by auxiliary gradients.
 
@@ -272,7 +278,7 @@ where $d(\cdot,\cdot)$ is a distance in prediction or feature space and
 $\mathcal{T}_{\phi}$ denotes the transport induced by the rotation.
 Intuitively, predicting on the rotated view should be compatible with
 predicting on the original view and then transporting the prediction by the
-same geometry.
+same geometry \cite{gcnn2016,orn2017}.
 
 \subsection{Intermediate Probe Branch}
 
@@ -289,7 +295,7 @@ L_{\text{probe}} = L_{\text{det}}(\hat{y}_P, y).
 The probe plays two roles. During training, it provides additional
 supervision on earlier features. During analysis, it exposes whether
 intermediate representations are already predictive and therefore potentially
-relevant to early-exit or teacher-student decoupling studies.
+relevant to early-exit or teacher-student decoupling studies \cite{dsn2015,branchyNet2017}.
 
 \subsection{Ratio Gating and Schedule Control}
 
@@ -305,7 +311,7 @@ w(z) = \exp(-z^2 / 2).
 \end{equation}
 This interpretation is intentionally conservative: the gate is treated as an
 outlier suppressor that reduces harmful tail behavior in auxiliary
-supervision, not as a universally superior accuracy mechanism.
+supervision, not as a universally superior accuracy mechanism \cite{gradNorm2018}.
 
 The total objective is written as
 \begin{equation}
@@ -415,9 +421,9 @@ the same training schedule and are evaluated by oriented mean average
 precision. Because this repository evolved from a long-running experimental
 codebase, we additionally record runtime metadata that distinguishes whether RE
 was merely requested in configuration or actually became effective in the
-optimization path. The runtime column reported in the main table is retained as
-repository-level benchmark context and should not be interpreted as a pure
-model-only microbenchmark.
+optimization path. These runtime-aware fields are retained in the consolidated
+HRSC table so that configured RE, effective RE, and later continuation runs can
+be compared under a single semantics-aware view.
 
 \subsection{Main Results on HRSC2016}
 
@@ -431,25 +437,35 @@ a harmful source of instability and provides the most reliable improvement in
 the current HRSC2016 evidence.
 
 \begin{table*}[!t]
-\caption{Runtime-aware main ablation on HRSC2016. Legacy probe-off RE and
-KD+RE rows that were runtime-audited as inactive are intentionally excluded
-from this main table and are discussed separately in the text and
-supplementary figure. The runtime column follows the repository's current
-benchmark definition and is not a pure model-only microbenchmark.}
+\caption{Consolidated HRSC2016 comparison. The upper block preserves the
+earlier runtime-aware main ablation, while the lower block appends the later
+formal continuation runs for anchor-release teacher stabilization and the
+extended KD+RE+coupling line. Legacy probe-off RE and KD+RE rows that were
+runtime-audited as inactive remain excluded. Final mAP is shown only for the
+later continuation runs, where full 100-epoch traces were explicitly collected
+for this second-stage comparison.}
 \label{tab:main_ablation}
 \centering
 \scriptsize
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{lccccccrr}
+\begin{tabular}{lcccccccrr}
 \toprule
-Method & Decoupled & KD & RE & Probe & RE Branch & RE Runtime State & Best mAP & Repo. Benchmark FPS \\
+Method & Teacher Mode & KD & RE & Coupling & Probe & RE Branch & Runtime / Teacher State & Best mAP & Final mAP \\
 \midrule
-ReDet plain & no & no & no & off & none & not requested & 0.9036 & 4.34 \\
-ReDet + decoupled & yes & no & no & off & none & not requested & 0.9044 & 5.91 \\
-ReDet + decoupled + KD & yes & yes & no & off & none & not requested & 0.9025 & 5.92 \\
-ReDet + decoupled + RE & yes & no & yes & off & student & effective in total loss & 0.8146 & 6.88 \\
-ReDet + decoupled + RE & yes & no & yes & on & probe & effective in total loss & 0.9034 & 5.32 \\
-ReDet + decoupled + KD + RE & yes & yes & yes & off & student & effective in total loss & 0.9023 & 5.25 \\
+\multicolumn{10}{l}{\textit{Original runtime-aware main line}} \\
+ReDet plain & shared/plain & no & no & no & off & none & not requested & 0.9036 & -- \\
+ReDet + decoupled & frozen decoupled & no & no & no & off & none & not requested & 0.9044 & -- \\
+ReDet + decoupled + KD & frozen decoupled & yes & no & no & off & none & not requested & 0.9025 & -- \\
+ReDet + decoupled + RE & frozen decoupled & no & yes & no & off & student & effective in total loss & 0.8146 & -- \\
+ReDet + decoupled + RE & frozen decoupled & no & yes & no & on & probe & effective in total loss & 0.9034 & -- \\
+ReDet + decoupled + KD + RE & frozen decoupled & yes & yes & no & off & student & effective in total loss & 0.9023 & -- \\
+\midrule
+\multicolumn{10}{l}{\textit{Later formal continuation runs}} \\
+Frozen decoupled baseline & frozen decoupled & no & no & no & off & none & not requested & 0.9046 & 0.9017 \\
+Anchor-release baseline & anchor-release & no & no & no & off & none & anchor-release baseline & 0.9047 & 0.9025 \\
+Anchor-release + KD & anchor-release & yes & no & no & off & none & anchor-release active & 0.9019 & 0.8991 \\
+Frozen decoupled + KD + RE & frozen decoupled & yes & yes & no & off & student & branch selected (no diag.) & 0.9013 & 0.8915 \\
+Frozen decoupled + KD + RE + coupling & frozen decoupled & yes & yes & yes & off & student & branch selected (no diag.) & 0.9004 & 0.8088 \\
 \bottomrule
 \end{tabular}}
 \end{table*}
@@ -529,6 +545,47 @@ not a cosmetic bookkeeping change; it is necessary for fair interpretation of
 the RE experiments.
 
 \subsection{Additional Ablation Evidence}
+
+To test whether the later teacher-stabilization extension and the extended
+KD+RE line change the practical HRSC2016 conclusion, we appended a second
+formal comparison block directly into Table~\ref{tab:main_ablation}. The
+frozen decoupled baseline remains the reference point. The anchor-release
+baseline is essentially tied with it (0.9047 vs. 0.9046), which suggests that
+the new teacher mechanism is currently best read as a non-destructive
+stabilization extension rather than a stronger replacement. Once KD, RE, and
+coupling are added, the best mAP does not exceed the baseline, and the current
+coupling run shows a pronounced late-stage collapse.
+
+\begin{figure*}[!t]
+\centering
+\begin{minipage}{0.48\textwidth}
+\centering
+\includegraphics[width=\linewidth]{fig01_hrsc_formal_best_vs_final.png}
+\par\smallskip
+\footnotesize (a) Best-versus-final mAP comparison.
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}
+\centering
+\includegraphics[width=\linewidth]{fig02_hrsc_formal_map_vs_epoch.png}
+\par\smallskip
+\footnotesize (b) Validation mAP trajectories across the formal continuation runs.
+\end{minipage}
+\caption{Extended HRSC2016 formal continuation results. The left panel makes
+the best-versus-final gap explicit, which is especially important for the
+coupling run because its early best score does not reflect its late-stage
+behavior. The right panel shows that the anchor-release baseline remains near
+the frozen decoupled baseline, whereas anchor-release + KD and the two
+student-branch KD+RE variants stay below the strongest baseline regime.}
+\label{fig:formal_extension}
+\end{figure*}
+
+Figure~\ref{fig:formal_extension} reinforces a more cautious reading of the
+new modules. The anchor-release baseline does not damage the original mainline,
+but it also does not produce a clear improvement over frozen decoupling. The
+student-branch KD+RE continuation run remains below the frozen decoupled
+baseline, and the current coupling extension is not yet mature enough to be
+claimed as a stable gain. As a result, the strongest validated empirical claim
+still remains the frozen decoupled baseline itself.
 
 \begin{figure}[!t]
 \centering
@@ -672,5 +729,8 @@ figures in the accompanying artifact directory.
 
 This section is left as a placeholder for funding and collaboration
 acknowledgments.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
 
 \end{document}

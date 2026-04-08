@@ -17,8 +17,10 @@ from mmengine.structures import InstanceData
 from torch import Tensor
 
 from mmrotate.models.losses.self_distill_losses import (
-    feature_l2_distill_loss, sigmoid_kl_distill_loss,
-    weighted_smooth_l1_distill_loss)
+    feature_l2_distill_loss, normalized_box_xywh,
+    periodic_angle_embedding, sigmoid_kl_distill_loss,
+    weighted_smooth_l1_distill_loss, weighted_vector_l2_loss,
+    weighted_vector_smooth_l1_loss)
 from mmrotate.registry import MODELS
 from mmrotate.structures.bbox import (RotatedBoxes, filter_rboxes_inside,
                                       rotate_rboxes_keep_shape)
@@ -46,6 +48,10 @@ class ReDetSelfDistillRE(BaseDetector):
                  kd_cfg: Optional[dict] = None,
                  ratio_cfg: Optional[dict] = None,
                  re_consistency_cfg: Optional[dict] = None,
+                 use_coupling: bool = False,
+                 coupling_cfg: Optional[dict] = None,
+                 teacher_stability_cfg: Optional[dict] = None,
+                 algorithm_chain_cfg: Optional[dict] = None,
                  early_exit_cfg: Optional[dict] = None,
                  inference_branch: str = 'teacher',
                  ratio_gate_mode: str = 'gaussian',
@@ -73,6 +79,8 @@ class ReDetSelfDistillRE(BaseDetector):
         student_cfg = copy.deepcopy(student_detector
                                     if student_detector is not None else
                                     teacher_detector)
+        self._teacher_detector_cfg = copy.deepcopy(
+            teacher_cfg) if use_teacher_student_decouple else None
         self.use_teacher_student_decouple = use_teacher_student_decouple
         self.use_kd = use_kd
         self.use_re = use_re
@@ -139,8 +147,68 @@ class ReDetSelfDistillRE(BaseDetector):
                 scale_max=None,
                 start_epoch=10,
                 warmup_epochs=5), re_consistency_cfg)
+        self.use_coupling = bool(use_coupling)
+        self.coupling_cfg = self._merge_cfg(
+            dict(
+                enabled=False,
+                roi_stage=-1,
+                hidden_dim=128,
+                max_instances=128,
+                min_aspect_ratio=1.0,
+                aspect_ratio_kappa=1.0,
+                aspect_ratio_a=4.0,
+                aspect_ratio_r0=3.0,
+                gate_tau=2.0,
+                gate_floor=0.2,
+                smooth_l1_beta=0.25,
+                gamma_pa=1.0,
+                gamma_ap=1.0,
+                gamma_cons=0.5,
+                start_epoch=10,
+                warmup_epochs=5,
+                scale_min=None,
+                scale_max=None), coupling_cfg)
+        self.use_coupling = bool(
+            self.use_coupling or self.coupling_cfg.get('enabled', False))
         self.early_exit_cfg = self._merge_cfg(dict(enabled=False),
                                               early_exit_cfg)
+        self.teacher_stability_cfg = self._merge_cfg(
+            dict(
+                enabled=False,
+                bootstrap_mode='frozen_teacher',
+                min_anchor_iter=0,
+                proxy_ema_m=0.05,
+                alignment_ema_m=0.1,
+                alignment_no_aux_value=0.0,
+                proxy_alignment_weight=0.25,
+                proxy_gap_weight=0.25,
+                proxy_drift_weight=0.25,
+                proxy_volatility_weight=0.25,
+                proxy_release_weight=0.0,
+                downturn_margin=0.01,
+                downturn_patience=10,
+                release_enabled=True,
+                release_base_momentum=0.999,
+                release_alignment_weight=2.0,
+                release_drift_weight=2.0,
+                release_instability_weight=2.0,
+                release_bias=0.0,
+                release_gate_min=0.0,
+                release_gate_max=1.0,
+                release_gate_threshold=0.5,
+                hybrid_kd=True,
+                momentum_for_re=True,
+                force_release_zero_on_anchor_iter=True,
+                eps=1e-6), teacher_stability_cfg)
+        self.algorithm_chain_cfg = self._merge_cfg(
+            dict(
+                enabled=False,
+                strict=False,
+                require_anchor_release_before_kd=True,
+                require_kd_before_re=True,
+                require_re_before_probe=True,
+                require_probe_before_coupling=True),
+            algorithm_chain_cfg)
 
         if self.teacher is not None and self.teacher_ckpt:
             load_checkpoint(
@@ -165,6 +233,117 @@ class ReDetSelfDistillRE(BaseDetector):
             for param in self.teacher.parameters():
                 param.requires_grad_(False)
             self.teacher.eval()
+        self.teacher_stability_enabled = bool(
+            self.teacher is not None and
+            self.teacher_stability_cfg.get('enabled', False))
+        self.teacher_release_enabled = bool(
+            self.teacher_stability_enabled and
+            self.teacher_stability_cfg.get('release_enabled', True))
+        self._validate_algorithm_chain()
+        self.teacher_momentum = None
+        if self.teacher_stability_enabled:
+            self.teacher_momentum = MODELS.build(
+                copy.deepcopy(self._teacher_detector_cfg))
+            self.teacher_momentum.load_state_dict(
+                self.teacher.state_dict(), strict=False)
+            for param in self.teacher_momentum.parameters():
+                param.requires_grad_(False)
+            self.teacher_momentum.eval()
+        self._teacher_anchor_source: Optional[str] = \
+            'bootstrap_teacher' if self.teacher is not None else None
+        self._teacher_anchor_reason: Optional[str] = None
+        self._teacher_anchor_pending_reason: Optional[str] = None
+
+        self.register_buffer(
+            'teacher_anchor_active',
+            torch.tensor(False, dtype=torch.bool),
+            persistent=True)
+        self.register_buffer(
+            'teacher_anchor_iter',
+            torch.tensor(0, dtype=torch.long),
+            persistent=True)
+        self.register_buffer(
+            'teacher_anchor_epoch',
+            torch.tensor(0, dtype=torch.long),
+            persistent=True)
+        self.register_buffer(
+            'teacher_anchor_triggered_last',
+            torch.tensor(False, dtype=torch.bool),
+            persistent=True)
+        self.register_buffer(
+            'teacher_anchor_pending',
+            torch.tensor(False, dtype=torch.bool),
+            persistent=True)
+        self.register_buffer(
+            'teacher_proxy_initialized',
+            torch.tensor(False, dtype=torch.bool),
+            persistent=True)
+        self.register_buffer(
+            'teacher_sup_loss_ema',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_quality_proxy',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_quality_proxy_ema',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_quality_proxy_best',
+            torch.tensor(float('-inf')),
+            persistent=True)
+        self.register_buffer(
+            'teacher_downturn_count',
+            torch.tensor(0, dtype=torch.long),
+            persistent=True)
+        self.register_buffer(
+            'teacher_release_gate',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_surrogate',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_observed',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_ema',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_initialized',
+            torch.tensor(False, dtype=torch.bool),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_sup_grad_norm',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_alignment_aux_grad_norm',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_instability',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_loss_volatility',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_drift',
+            torch.tensor(0.0),
+            persistent=True)
+        self.register_buffer(
+            'teacher_student_gap',
+            torch.tensor(0.0),
+            persistent=True)
+        if not self.teacher_stability_enabled:
+            self.teacher_quality_proxy_best.zero_()
 
         if self.probe_enabled:
             probe_neck_cfg = copy.deepcopy(probe_neck)
@@ -172,6 +351,32 @@ class ReDetSelfDistillRE(BaseDetector):
             self.probe_neck = MODELS.build(probe_neck_cfg)
             self.probe_head = MODELS.build(probe_head_cfg)
             self.feat_align = nn.Identity()
+
+        self.coupling_roi_pool = nn.AdaptiveAvgPool2d(1)
+        self.coupling_pa_head = None
+        self.coupling_ap_head = None
+        self.coupling_feature_dim = 0
+        if self.use_coupling:
+            coupling_roi_head = getattr(self.student, 'roi_head', None)
+            if coupling_roi_head is None or not hasattr(coupling_roi_head,
+                                                        'bbox_roi_extractor'):
+                raise ValueError(
+                    'Coupling requires a student detector with bbox_roi_extractor.')
+            roi_extractors = coupling_roi_head.bbox_roi_extractor
+            if isinstance(roi_extractors, (list, tuple, nn.ModuleList)):
+                roi_stage = int(self.coupling_cfg.get('roi_stage', -1))
+                coupling_extractor = roi_extractors[roi_stage]
+            else:
+                coupling_extractor = roi_extractors
+            self.coupling_feature_dim = int(
+                getattr(coupling_extractor, 'out_channels', 256))
+            hidden_dim = int(self.coupling_cfg.get('hidden_dim', 128))
+            self.coupling_pa_head = nn.Sequential(
+                nn.Linear(self.coupling_feature_dim + 4, hidden_dim),
+                nn.ReLU(inplace=True), nn.Linear(hidden_dim, 2))
+            self.coupling_ap_head = nn.Sequential(
+                nn.Linear(self.coupling_feature_dim + 2, hidden_dim),
+                nn.ReLU(inplace=True), nn.Linear(hidden_dim, 4))
 
         self.register_buffer(
             'ratio_mu',
@@ -194,6 +399,10 @@ class ReDetSelfDistillRE(BaseDetector):
             self.teacher.eval()
             for param in self.teacher.parameters():
                 param.requires_grad_(False)
+        if self.teacher_momentum is not None:
+            self.teacher_momentum.eval()
+            for param in self.teacher_momentum.parameters():
+                param.requires_grad_(False)
         return self
 
     @staticmethod
@@ -202,6 +411,83 @@ class ReDetSelfDistillRE(BaseDetector):
         if custom_cfg is not None:
             merged.update(custom_cfg)
         return merged
+
+    @staticmethod
+    def _freeze_module(module: Optional[nn.Module]) -> None:
+        if module is None:
+            return
+        module.eval()
+        for param in module.parameters():
+            param.requires_grad_(False)
+
+    def _validate_algorithm_chain(self) -> None:
+        issues = []
+        if self.teacher_stability_enabled and \
+                not self.use_teacher_student_decouple:
+            issues.append(
+                'anchor-release teacher stabilization requires '
+                'use_teacher_student_decouple=True.')
+        if self.use_kd and self.teacher is None:
+            issues.append(
+                'KD requires an explicit teacher; enable '
+                'use_teacher_student_decouple and provide a teacher path.')
+        if not self.algorithm_chain_cfg.get('enabled', False):
+            if issues:
+                raise ValueError(' '.join(issues))
+            return
+
+        if self.algorithm_chain_cfg.get(
+                'require_anchor_release_before_kd', True) and self.use_kd and \
+                not self.teacher_stability_enabled:
+            issues.append(
+                'Additive algorithm chain requires anchor-release before KD.')
+        if self.algorithm_chain_cfg.get(
+                'require_kd_before_re', True) and self.use_re and \
+                not self.use_kd:
+            issues.append(
+                'Additive algorithm chain requires KD before RE.')
+        if self.algorithm_chain_cfg.get(
+                'require_re_before_probe', True) and self.probe_enabled and \
+                not self.use_re:
+            issues.append(
+                'Additive algorithm chain requires RE before probe.')
+        if self.algorithm_chain_cfg.get(
+                'require_probe_before_coupling', True) and self.use_coupling \
+                and not self.probe_enabled:
+            issues.append(
+                'Additive algorithm chain requires probe before coupling.')
+        if issues and self.algorithm_chain_cfg.get('strict', False):
+            raise ValueError(' '.join(issues))
+        if issues:
+            logger = MMLogger.get_current_instance()
+            for issue in issues:
+                logger.warning(issue)
+
+    @staticmethod
+    def _ema_update_module(target: nn.Module, source: nn.Module,
+                           momentum: float) -> None:
+        with torch.no_grad():
+            target_params = dict(target.named_parameters())
+            source_params = dict(source.named_parameters())
+            for name, target_param in target_params.items():
+                source_param = source_params.get(name, None)
+                if source_param is None or target_param.shape != \
+                        source_param.shape:
+                    continue
+                target_param.data.mul_(momentum).add_(
+                    source_param.data, alpha=(1.0 - momentum))
+            target_buffers = dict(target.named_buffers())
+            source_buffers = dict(source.named_buffers())
+            for name, target_buffer in target_buffers.items():
+                source_buffer = source_buffers.get(name, None)
+                if source_buffer is None or target_buffer.shape != \
+                        source_buffer.shape:
+                    continue
+                if not target_buffer.dtype.is_floating_point:
+                    target_buffer.data.copy_(source_buffer.data)
+                    continue
+                target_buffer.data.mul_(momentum).add_(
+                    source_buffer.data, alpha=(1.0 - momentum))
 
     @staticmethod
     def _zero_loss(reference: Tensor) -> Tensor:
@@ -336,6 +622,35 @@ class ReDetSelfDistillRE(BaseDetector):
             use_teacher_student_decouple=self.use_teacher_student_decouple,
             use_kd=self.use_kd,
             use_re=self.use_re,
+            use_coupling=self.use_coupling,
+            algorithm_chain_enabled=bool(
+                self.algorithm_chain_cfg.get('enabled', False)),
+            algorithm_chain_strict=bool(
+                self.algorithm_chain_cfg.get('strict', False)),
+            teacher_stability_enabled=self.teacher_stability_enabled,
+            teacher_release_enabled=self.teacher_release_enabled,
+            teacher_drift_control_mode='release_gate_only',
+            teacher_explicit_drift_loss=False,
+            teacher_anchor_active=bool(self.teacher_anchor_active.item()),
+            teacher_anchor_iter=int(self.teacher_anchor_iter.item()),
+            teacher_anchor_epoch=int(self.teacher_anchor_epoch.item()),
+            teacher_anchor_source=self._teacher_anchor_source,
+            teacher_anchor_reason=self._teacher_anchor_reason,
+            teacher_release_gate=float(self.teacher_release_gate.item()),
+            teacher_alignment_observed=float(
+                self.teacher_alignment_observed.item()),
+            teacher_alignment_ema=float(self.teacher_alignment_ema.item()),
+            teacher_stability_bootstrap_mode=self.teacher_stability_cfg.get(
+                'bootstrap_mode', 'frozen_teacher'),
+            teacher_stability_min_anchor_iter=int(
+                self.teacher_stability_cfg.get('min_anchor_iter', 0)),
+            teacher_stability_downturn_margin=float(
+                self.teacher_stability_cfg.get('downturn_margin', 0.01)),
+            teacher_stability_downturn_patience=int(
+                self.teacher_stability_cfg.get('downturn_patience', 10)),
+            teacher_stability_release_base_momentum=float(
+                self.teacher_stability_cfg.get(
+                    'release_base_momentum', 0.999)),
             probe_enabled=self.probe_enabled,
             use_probe=self.probe_enabled,
             re_target_branch=self.re_target_branch,
@@ -352,6 +667,8 @@ class ReDetSelfDistillRE(BaseDetector):
             kd_stop_epoch=self._resolve_stop_epoch(self.kd_cfg),
             re_start_epoch=int(self.re_consistency_cfg.get('start_epoch', 1)),
             re_stop_epoch=self._resolve_stop_epoch(self.re_consistency_cfg),
+            coupling_start_epoch=int(self.coupling_cfg.get('start_epoch', 1)),
+            coupling_stop_epoch=self._resolve_stop_epoch(self.coupling_cfg),
             inference_branch=self.inference_branch,
             enable_grad_diagnostics=self.enable_grad_diagnostics,
             enable_gate_diagnostics=self.enable_gate_diagnostics,
@@ -383,13 +700,19 @@ class ReDetSelfDistillRE(BaseDetector):
             recorded_objects.append('teacher')
         if self.probe_enabled:
             recorded_objects.append('probe')
+        if self.use_coupling:
+            recorded_objects.extend(['coupling_pa', 'coupling_ap'])
         if self.enable_grad_diagnostics:
-            recorded_objects.extend(['g_sup', 'g_kd', 'g_re', 're_path'])
+            recorded_objects.extend(
+                ['g_sup', 'g_kd', 'g_re', 'g_coupling', 're_path'])
         if self.enable_gate_diagnostics:
             recorded_objects.append('ratio_gate')
         if self.enable_teacher_student_diagnostics:
             recorded_objects.extend(
                 ['teacher_student_cls', 'teacher_student_bbox'])
+        if self.teacher_stability_enabled:
+            recorded_objects.extend(['teacher_anchor', 'teacher_momentum',
+                                     'teacher_release'])
         re_requested = bool(self.use_re)
         re_active, re_inactive_reason = self._runtime_re_status(
             has_aux_view=False)
@@ -399,6 +722,13 @@ class ReDetSelfDistillRE(BaseDetector):
             enable_gate_diagnostics=self.enable_gate_diagnostics,
             enable_teacher_student_diagnostics=
             self.enable_teacher_student_diagnostics,
+            algorithm_chain_enabled=bool(
+                self.algorithm_chain_cfg.get('enabled', False)),
+            algorithm_chain_strict=bool(
+                self.algorithm_chain_cfg.get('strict', False)),
+            teacher_stability_enabled=self.teacher_stability_enabled,
+            teacher_release_enabled=self.teacher_release_enabled,
+            teacher_drift_control_mode='release_gate_only',
             diagnostics_interval=self.diagnostics_interval,
             use_re=self.use_re,
             probe_enabled=self.probe_enabled,
@@ -409,6 +739,7 @@ class ReDetSelfDistillRE(BaseDetector):
             strict_re_semantics=self.strict_re_semantics,
             re_zero_warn_patience=self.re_zero_warn_patience,
             re_zero_warn_threshold=self.re_zero_warn_threshold,
+            teacher_anchor_source=self._teacher_anchor_source,
             recorded_objects=recorded_objects)
 
     def pop_diagnostics_rows(self) -> Dict[str, Dict[str, Any]]:
@@ -451,6 +782,32 @@ class ReDetSelfDistillRE(BaseDetector):
             named_params.extend(
                 (f'probe_head.{name}', param)
                 for name, param in self.probe_head.named_parameters()
+                if param.requires_grad)
+        if self.use_coupling:
+            named_params.extend(
+                (f'coupling_pa_head.{name}', param)
+                for name, param in self.coupling_pa_head.named_parameters()
+                if param.requires_grad)
+            named_params.extend(
+                (f'coupling_ap_head.{name}', param)
+                for name, param in self.coupling_ap_head.named_parameters()
+                if param.requires_grad)
+        return named_params
+
+    def _teacher_alignment_named_parameters(self) -> List[Tuple[str, Tensor]]:
+        named_params = [
+            (f'student.{name}', param)
+            for name, param in self.student.named_parameters()
+            if param.requires_grad
+        ]
+        if self.use_coupling:
+            named_params.extend(
+                (f'coupling_pa_head.{name}', param)
+                for name, param in self.coupling_pa_head.named_parameters()
+                if param.requires_grad)
+            named_params.extend(
+                (f'coupling_ap_head.{name}', param)
+                for name, param in self.coupling_ap_head.named_parameters()
                 if param.requires_grad)
         return named_params
 
@@ -519,6 +876,10 @@ class ReDetSelfDistillRE(BaseDetector):
             return 'student_rpn'
         if param_name.startswith('student.roi_head.'):
             return 'student_roi'
+        if param_name.startswith('coupling_pa_head.'):
+            return 'coupling_pa_head'
+        if param_name.startswith('coupling_ap_head.'):
+            return 'coupling_ap_head'
         if param_name.startswith('probe_neck.'):
             return 'probe_neck'
         if param_name.startswith('probe_head.'):
@@ -534,6 +895,8 @@ class ReDetSelfDistillRE(BaseDetector):
             'student_neck',
             'student_rpn',
             'student_roi',
+            'coupling_pa_head',
+            'coupling_ap_head',
             'student_other',
             'probe_neck',
             'probe_head',
@@ -608,6 +971,43 @@ class ReDetSelfDistillRE(BaseDetector):
                 re_grad_modules=payload['g_re_modules'])
         return payload
 
+    def _update_teacher_alignment_state(self, sup_total: Tensor,
+                                        aux_total: Tensor) -> Optional[float]:
+        if not self._teacher_stability_active():
+            return None
+        named_params = self._teacher_alignment_named_parameters()
+        params = [param for _, param in named_params]
+        no_aux_value = float(
+            self.teacher_stability_cfg.get('alignment_no_aux_value', 0.0))
+        observed = no_aux_value
+        sup_norm = None
+        aux_norm = None
+        if params and sup_total is not None and sup_total.requires_grad:
+            g_sup = self._grad_list(sup_total, params)
+            g_aux = self._grad_list(aux_total, params) if (
+                aux_total is not None and aux_total.requires_grad) else None
+            sup_norm = self._grad_norm(g_sup)
+            aux_norm = self._grad_norm(g_aux)
+            cosine = self._grad_cosine(g_sup, g_aux)
+            if cosine is not None:
+                observed = cosine
+        ema_m = float(
+            self.teacher_stability_cfg.get(
+                'alignment_ema_m',
+                self.teacher_stability_cfg.get('proxy_ema_m', 0.05)))
+        if not bool(self.teacher_alignment_initialized.item()):
+            self.teacher_alignment_initialized.fill_(True)
+            alignment_ema = observed
+        else:
+            alignment_ema = (1.0 - ema_m) * float(
+                self.teacher_alignment_ema.item()) + ema_m * observed
+        self.teacher_alignment_observed.fill_(float(observed))
+        self.teacher_alignment_ema.fill_(float(alignment_ema))
+        self.teacher_alignment_surrogate.fill_(float(alignment_ema))
+        self.teacher_alignment_sup_grad_norm.fill_(float(sup_norm or 0.0))
+        self.teacher_alignment_aux_grad_norm.fill_(float(aux_norm or 0.0))
+        return float(observed)
+
     @staticmethod
     def _tensor_stats(value: Tensor) -> Dict[str, float]:
         flat = value.detach().reshape(-1).float()
@@ -655,6 +1055,225 @@ class ReDetSelfDistillRE(BaseDetector):
         student_feat = student_feats[feat_level].detach()
         return float((student_feat - teacher_feat).pow(2).mean().sqrt().item())
 
+    def _teacher_stability_active(self) -> bool:
+        return bool(self.teacher_stability_enabled and self.teacher is not None)
+
+    def _sync_teacher_release_before_loss(self) -> None:
+        if not self._teacher_stability_active():
+            return
+        if self.teacher_momentum is None or not bool(
+                self.teacher_anchor_active.item()):
+            return
+        if not self.teacher_release_enabled:
+            return
+        gate_value = float(self.teacher_release_gate.item())
+        if gate_value <= 0:
+            return
+        base_momentum = float(
+            self.teacher_stability_cfg.get('release_base_momentum', 0.999))
+        effective_momentum = 1.0 - gate_value * (1.0 - base_momentum)
+        self._ema_update_module(self.teacher_momentum, self.student,
+                                effective_momentum)
+        self._freeze_module(self.teacher_momentum)
+
+    def _apply_pending_anchor_teacher(self) -> bool:
+        if not self._teacher_stability_active():
+            return False
+        if not bool(self.teacher_anchor_pending.item()):
+            return False
+        reason = self._teacher_anchor_pending_reason or 'reliable_downturn'
+        self.teacher_anchor_pending.fill_(False)
+        self._teacher_anchor_pending_reason = None
+        return self._snapshot_anchor_teacher(reason)
+
+    def _snapshot_anchor_teacher(self, reason: str) -> bool:
+        if not self._teacher_stability_active():
+            return False
+        if bool(self.teacher_anchor_active.item()):
+            return False
+        self.teacher.load_state_dict(self.student.state_dict(), strict=False)
+        self._freeze_module(self.teacher)
+        if self.teacher_momentum is not None:
+            self.teacher_momentum.load_state_dict(
+                self.teacher.state_dict(), strict=False)
+            self._freeze_module(self.teacher_momentum)
+        self.teacher_anchor_active.fill_(True)
+        self.teacher_anchor_iter.fill_(self._message_hub_iter())
+        self.teacher_anchor_epoch.fill_(self._message_hub_epoch())
+        self.teacher_anchor_triggered_last.fill_(True)
+        self.teacher_release_gate.zero_()
+        self._teacher_anchor_source = 'student_snapshot'
+        self._teacher_anchor_reason = reason
+        return True
+
+    def _update_teacher_quality_proxy(self, sup_total: Tensor,
+                                      teacher_student_gap: Optional[float],
+                                      teacher_drift: Optional[float] = None
+                                      ) -> bool:
+        if not self._teacher_stability_active():
+            return False
+        gap_value = float(teacher_student_gap or 0.0)
+        drift_value = float(teacher_drift or 0.0)
+        alignment_value = float(self.teacher_alignment_ema.item())
+        eps = float(self.teacher_stability_cfg.get('eps', 1e-6))
+        ema_m = float(self.teacher_stability_cfg.get('proxy_ema_m', 0.05))
+        sup_value = float(sup_total.detach().item())
+        if not bool(self.teacher_proxy_initialized.item()):
+            self.teacher_proxy_initialized.fill_(True)
+            self.teacher_sup_loss_ema.fill_(sup_value)
+            proxy = (
+                -sup_value
+                + float(
+                    self.teacher_stability_cfg.get(
+                        'proxy_alignment_weight', 0.25)) * alignment_value
+                - float(self.teacher_stability_cfg.get('proxy_gap_weight', 0.25))
+                * gap_value
+                - float(
+                    self.teacher_stability_cfg.get('proxy_drift_weight', 0.25))
+                * drift_value
+            )
+            self.teacher_quality_proxy.fill_(proxy)
+            self.teacher_quality_proxy_ema.fill_(proxy)
+            self.teacher_quality_proxy_best.fill_(proxy)
+            self.teacher_downturn_count.zero_()
+            return False
+
+        previous_sup_ema = float(self.teacher_sup_loss_ema.item())
+        sup_ema = (1.0 - ema_m) * previous_sup_ema + ema_m * sup_value
+        volatility = abs(sup_value - sup_ema) / max(abs(sup_ema), eps)
+        release_value = float(self.teacher_release_gate.item())
+        proxy = (
+            -sup_value
+            + float(
+                self.teacher_stability_cfg.get('proxy_alignment_weight', 0.25))
+            * alignment_value
+            - float(self.teacher_stability_cfg.get('proxy_gap_weight', 0.25))
+            * gap_value
+            - float(
+                self.teacher_stability_cfg.get('proxy_drift_weight', 0.25))
+            * drift_value
+            - float(
+                self.teacher_stability_cfg.get('proxy_volatility_weight', 0.25))
+            * volatility
+            + float(
+                self.teacher_stability_cfg.get('proxy_release_weight', 0.0))
+            * release_value)
+        proxy_ema = (1.0 - ema_m) * float(
+            self.teacher_quality_proxy_ema.item()) + ema_m * proxy
+
+        self.teacher_sup_loss_ema.fill_(sup_ema)
+        self.teacher_loss_volatility.fill_(volatility)
+        self.teacher_quality_proxy.fill_(proxy)
+        self.teacher_quality_proxy_ema.fill_(proxy_ema)
+
+        if bool(self.teacher_anchor_active.item()):
+            return False
+
+        current_iter = self._message_hub_iter()
+        min_anchor_iter = max(
+            int(self.teacher_stability_cfg.get('min_anchor_iter', 0)), 0)
+        if current_iter < min_anchor_iter:
+            return False
+
+        best_value = float(self.teacher_quality_proxy_best.item())
+        downturn_margin = float(
+            self.teacher_stability_cfg.get('downturn_margin', 0.01))
+        if proxy_ema > best_value:
+            self.teacher_quality_proxy_best.fill_(proxy_ema)
+            self.teacher_downturn_count.zero_()
+            return False
+        if proxy_ema < best_value - downturn_margin:
+            self.teacher_downturn_count.add_(1)
+        else:
+            self.teacher_downturn_count.zero_()
+
+        downturn_patience = max(
+            int(self.teacher_stability_cfg.get('downturn_patience', 10)), 1)
+        if int(self.teacher_downturn_count.item()) < downturn_patience:
+            return False
+        self.teacher_anchor_pending.fill_(True)
+        self.teacher_anchor_triggered_last.fill_(True)
+        self._teacher_anchor_pending_reason = 'reliable_downturn'
+        return True
+
+    def _compute_teacher_release_gate(self, sup_total: Tensor,
+                                      teacher_student_gap: Optional[float],
+                                      teacher_drift: Optional[float],
+                                      anchor_triggered: bool = False) -> Tensor:
+        gate = sup_total.detach().new_zeros(())
+        if not self._teacher_stability_active():
+            self.teacher_release_gate.zero_()
+            return gate
+
+        gap_value = float(teacher_student_gap or 0.0)
+        drift_value = float(teacher_drift or 0.0)
+        self.teacher_student_gap.fill_(gap_value)
+        self.teacher_drift.fill_(drift_value)
+
+        if not bool(self.teacher_anchor_active.item()) or \
+                self.teacher_momentum is None or not self.teacher_release_enabled:
+            self.teacher_release_gate.zero_()
+            self.teacher_instability.zero_()
+            return gate
+
+        if anchor_triggered and bool(
+                self.teacher_stability_cfg.get(
+                    'force_release_zero_on_anchor_iter', True)):
+            self.teacher_release_gate.zero_()
+            self.teacher_instability.zero_()
+            return gate
+
+        eps = float(self.teacher_stability_cfg.get('eps', 1e-6))
+        sup_value = float(sup_total.detach().item())
+        sup_ema = float(self.teacher_sup_loss_ema.item())
+        volatility = abs(sup_value - sup_ema) / max(abs(sup_ema), eps)
+        alignment = float(self.teacher_alignment_ema.item())
+        instability = volatility + gap_value
+        logits = (
+            float(self.teacher_stability_cfg.get(
+                'release_alignment_weight', 2.0)) * alignment
+            - float(self.teacher_stability_cfg.get(
+                'release_drift_weight', 2.0)) * drift_value
+            - float(self.teacher_stability_cfg.get(
+                'release_instability_weight', 2.0)) * instability
+            + float(self.teacher_stability_cfg.get('release_bias', 0.0)))
+        gate = torch.sigmoid(sup_total.detach().new_tensor(logits))
+        gate = gate.clamp(
+            min=float(self.teacher_stability_cfg.get('release_gate_min', 0.0)),
+            max=float(self.teacher_stability_cfg.get('release_gate_max', 1.0)))
+        self.teacher_alignment_surrogate.fill_(alignment)
+        self.teacher_instability.fill_(instability)
+        self.teacher_loss_volatility.fill_(volatility)
+        self.teacher_release_gate.copy_(gate.detach())
+        return gate
+
+    def _kd_teacher_mix_weights(self, release_gate: Tensor) -> Tuple[float, float]:
+        if not self._teacher_stability_active():
+            return 1.0, 0.0
+        if self.teacher_momentum is None or not bool(
+                self.teacher_anchor_active.item()):
+            return 1.0, 0.0
+        if not bool(self.teacher_stability_cfg.get('hybrid_kd', True)):
+            return 1.0, 0.0
+        gate_value = float(release_gate.detach().item())
+        return max(0.0, 1.0 - gate_value), max(0.0, gate_value)
+
+    def _select_re_teacher(self, release_gate: Tensor) -> Optional[nn.Module]:
+        if self.teacher is None:
+            return None
+        if not self._teacher_stability_active():
+            return self.teacher
+        if self.teacher_momentum is None or not bool(
+                self.teacher_anchor_active.item()):
+            return self.teacher
+        if not bool(self.teacher_stability_cfg.get('momentum_for_re', True)):
+            return self.teacher
+        threshold = float(
+            self.teacher_stability_cfg.get('release_gate_threshold', 0.5))
+        if float(release_gate.detach().item()) >= threshold:
+            return self.teacher_momentum
+        return self.teacher
+
     def _runtime_re_status(self,
                            has_aux_view: bool) -> Tuple[bool, Optional[str]]:
         if not self.use_re:
@@ -674,38 +1293,53 @@ class ReDetSelfDistillRE(BaseDetector):
                                       kd_effective: Tensor,
                                       re_pre_gate: Tensor,
                                       re_effective: Tensor,
+                                      coupling_pre_gate: Tensor,
+                                      coupling_effective: Tensor,
                                       re_payload: Dict[str, Any]) -> None:
         named_params = self._diagnostic_named_parameters()
         params = [param for _, param in named_params]
         g_sup = self._grad_list(sup_total, params)
         g_kd = self._grad_list(kd_effective, params)
         g_re = self._grad_list(re_effective, params)
+        g_coupling = self._grad_list(coupling_effective, params)
         g_kd_pre = self._grad_list(kd_pre_gate, params)
         g_re_pre = self._grad_list(re_pre_gate, params)
-        g_aux_pre = self._grad_list(kd_pre_gate + re_pre_gate, params)
-        g_aux_post = self._grad_list(kd_effective + re_effective, params)
+        g_coupling_pre = self._grad_list(coupling_pre_gate, params)
+        g_aux_pre = self._grad_list(
+            kd_pre_gate + re_pre_gate + coupling_pre_gate, params)
+        g_aux_post = self._grad_list(
+            kd_effective + re_effective + coupling_effective, params)
         payload = dict(
             g_sup_norm=self._grad_norm(g_sup),
             g_kd_norm=self._grad_norm(g_kd),
             g_re_norm=self._grad_norm(g_re),
+            g_coupling_norm=self._grad_norm(g_coupling),
             cos_g_sup_g_kd=self._grad_cosine(g_sup, g_kd),
             cos_g_sup_g_re=self._grad_cosine(g_sup, g_re),
+            cos_g_sup_g_coupling=self._grad_cosine(g_sup, g_coupling),
             cos_g_kd_g_re=self._grad_cosine(g_kd, g_re),
+            cos_g_kd_g_coupling=self._grad_cosine(g_kd, g_coupling),
+            cos_g_re_g_coupling=self._grad_cosine(g_re, g_coupling),
             g_kd_pre_gate_norm=self._grad_norm(g_kd_pre),
             g_re_pre_gate_norm=self._grad_norm(g_re_pre),
+            g_coupling_pre_gate_norm=self._grad_norm(g_coupling_pre),
             g_kd_post_gate_norm=self._grad_norm(g_kd),
             g_re_post_gate_norm=self._grad_norm(g_re),
+            g_coupling_post_gate_norm=self._grad_norm(g_coupling),
             g_aux_pre_gate_norm=self._grad_norm(g_aux_pre),
             g_aux_post_gate_norm=self._grad_norm(g_aux_post))
         payload.update(re_payload)
         payload.update(self._grad_group_summary(g_sup, named_params, 'g_sup'))
         payload.update(self._grad_group_summary(g_kd, named_params, 'g_kd'))
         payload.update(self._grad_group_summary(g_re, named_params, 'g_re'))
+        payload.update(
+            self._grad_group_summary(g_coupling, named_params, 'g_coupling'))
         self._queue_diagnostic_row('gradient', payload)
 
     def _collect_gate_diagnostics(self, ratio_weight: Tensor, ratio_raw: Tensor,
                                   ratio_z: Tensor, kd_scale: Tensor,
                                   re_scale: Tensor,
+                                  coupling_scale: Tensor,
                                   ratio_active: bool,
                                   aux_pre_gate_value: float,
                                   aux_post_gate_value: float) -> None:
@@ -715,6 +1349,7 @@ class ReDetSelfDistillRE(BaseDetector):
             ratio_z=float(ratio_z.detach().item()),
             kd_scale=float(kd_scale.detach().item()),
             re_scale=float(re_scale.detach().item()),
+            coupling_scale=float(coupling_scale.detach().item()),
             aux_pre_gate_value=aux_pre_gate_value,
             aux_post_gate_value=aux_post_gate_value,
             gate_active=bool(ratio_active),
@@ -774,6 +1409,52 @@ class ReDetSelfDistillRE(BaseDetector):
                 feature_discrepancy=self._feature_discrepancy(
                     teacher_neck_feats, student_neck_feats),
                 rotated_view_discrepancy=rotated_view_discrepancy))
+
+    def _collect_teacher_stability_diagnostics(self,
+                                               release_gate: Tensor,
+                                               anchor_triggered: bool,
+                                               anchor_pending_applied: bool,
+                                               re_teacher_role: str,
+                                               kd_anchor_weight: float,
+                                               kd_momentum_weight: float) -> None:
+        if not self._teacher_stability_active():
+            return
+        self._queue_diagnostic_row(
+            'teacher_stability',
+            dict(
+                teacher_anchor_active=bool(self.teacher_anchor_active.item()),
+                teacher_anchor_pending_applied=bool(anchor_pending_applied),
+                teacher_anchor_triggered=bool(anchor_triggered),
+                teacher_anchor_iter=int(self.teacher_anchor_iter.item()),
+                teacher_anchor_epoch=int(self.teacher_anchor_epoch.item()),
+                teacher_anchor_source=self._teacher_anchor_source,
+                teacher_anchor_reason=self._teacher_anchor_reason,
+                teacher_quality_proxy=float(self.teacher_quality_proxy.item()),
+                teacher_quality_proxy_ema=float(
+                    self.teacher_quality_proxy_ema.item()),
+                teacher_quality_proxy_best=float(
+                    self.teacher_quality_proxy_best.item()),
+                teacher_downturn_count=int(self.teacher_downturn_count.item()),
+                teacher_release_enabled=bool(self.teacher_release_enabled),
+                teacher_release_gate=float(release_gate.detach().item()),
+                teacher_alignment_observed=float(
+                    self.teacher_alignment_observed.item()),
+                teacher_alignment_ema=float(self.teacher_alignment_ema.item()),
+                teacher_alignment_surrogate=float(
+                    self.teacher_alignment_surrogate.item()),
+                teacher_alignment_sup_grad_norm=float(
+                    self.teacher_alignment_sup_grad_norm.item()),
+                teacher_alignment_aux_grad_norm=float(
+                    self.teacher_alignment_aux_grad_norm.item()),
+                teacher_instability=float(self.teacher_instability.item()),
+                teacher_loss_volatility=float(
+                    self.teacher_loss_volatility.item()),
+                teacher_student_gap=float(self.teacher_student_gap.item()),
+                teacher_drift=float(self.teacher_drift.item()),
+                teacher_kd_anchor_weight=float(kd_anchor_weight),
+                teacher_kd_momentum_weight=float(kd_momentum_weight),
+                teacher_kd_momentum_active=bool(kd_momentum_weight > 1e-12),
+                teacher_re_teacher_role=re_teacher_role))
 
     @staticmethod
     def _maybe_tensor(feat) -> Tensor:
@@ -895,6 +1576,180 @@ class ReDetSelfDistillRE(BaseDetector):
         return feature_l2_distill_loss(student_feats[feat_level],
                                        teacher_feats[feat_level].detach())
 
+    def _coupling_roi_components(self):
+        if not self.use_coupling:
+            return None, None
+        roi_head = getattr(self.student, 'roi_head', None)
+        if roi_head is None:
+            return None, None
+        roi_stage = int(self.coupling_cfg.get('roi_stage', -1))
+        roi_extractors = roi_head.bbox_roi_extractor
+        bbox_heads = roi_head.bbox_head
+        if isinstance(roi_extractors, (list, tuple, nn.ModuleList)):
+            roi_extractor = roi_extractors[roi_stage]
+        else:
+            roi_extractor = roi_extractors
+        if isinstance(bbox_heads, (list, tuple, nn.ModuleList)):
+            bbox_head = bbox_heads[roi_stage]
+        else:
+            bbox_head = bbox_heads
+        return roi_extractor, bbox_head
+
+    def _flatten_coupling_targets(self, batch_gt_instances: List[InstanceData],
+                                  device: torch.device) -> Tuple[Tensor, Tensor]:
+        roi_rows: List[Tensor] = []
+        gt_rows: List[Tensor] = []
+        ratio_rows: List[Tensor] = []
+        min_ratio = float(self.coupling_cfg.get('min_aspect_ratio', 1.0))
+        eps = 1e-6
+
+        for img_idx, gt_instances in enumerate(batch_gt_instances):
+            boxes = get_box_tensor(gt_instances.bboxes).to(device)
+            if boxes.numel() == 0:
+                continue
+            widths = boxes[:, 2].clamp_min(eps)
+            heights = boxes[:, 3].clamp_min(eps)
+            aspect_ratio = torch.maximum(widths, heights) / \
+                torch.minimum(widths, heights)
+            keep = aspect_ratio >= min_ratio
+            if not keep.any():
+                continue
+            boxes = boxes[keep]
+            aspect_ratio = aspect_ratio[keep]
+            batch_inds = boxes.new_full((boxes.size(0), 1), float(img_idx))
+            roi_rows.append(torch.cat([batch_inds, boxes], dim=1))
+            gt_rows.append(boxes)
+            ratio_rows.append(aspect_ratio)
+
+        if not roi_rows:
+            empty = torch.zeros((0, 6), device=device)
+            return empty, empty[:, 1:]
+
+        rois = torch.cat(roi_rows, dim=0)
+        gt_boxes = torch.cat(gt_rows, dim=0)
+        aspect_ratio = torch.cat(ratio_rows, dim=0)
+        max_instances = max(int(self.coupling_cfg.get('max_instances', 128)), 1)
+        if rois.size(0) > max_instances:
+            topk = torch.topk(aspect_ratio, k=max_instances, sorted=False).indices
+            rois = rois[topk]
+            gt_boxes = gt_boxes[topk]
+        return rois, gt_boxes
+
+    @staticmethod
+    def _image_wh_by_rois(rois: Tensor, batch_img_metas: List[dict]) -> Tensor:
+        image_wh = rois.new_tensor([[
+            float(meta['img_shape'][1]),
+            float(meta['img_shape'][0])
+        ] for meta in batch_img_metas])
+        batch_inds = rois[:, 0].long().clamp_(0, max(len(batch_img_metas) - 1, 0))
+        return image_wh[batch_inds]
+
+    def _bounded_aspect_ratio_weight(self, gt_boxes: Tensor) -> Tensor:
+        eps = 1e-6
+        widths = gt_boxes[:, 2].clamp_min(eps)
+        heights = gt_boxes[:, 3].clamp_min(eps)
+        ratio = torch.maximum(widths, heights) / torch.minimum(widths, heights)
+        ratio = ratio.clamp_min(1.0 + eps)
+        kappa = float(self.coupling_cfg.get('aspect_ratio_kappa', 1.0))
+        slope = float(self.coupling_cfg.get('aspect_ratio_a', 4.0))
+        ratio_ref = max(float(self.coupling_cfg.get('aspect_ratio_r0', 3.0)),
+                        1.0 + eps)
+        return 1.0 + kappa * torch.sigmoid(
+            slope * (torch.log(ratio) - torch.log(ratio.new_tensor(ratio_ref))))
+
+    def _compute_position_angle_coupling_losses(
+            self, student_neck_feats: Tuple[Tensor, ...],
+            batch_gt_instances: List[InstanceData],
+            batch_img_metas: List[dict],
+            batch_inputs: Tensor) -> Dict[str, Union[Tensor, int, float]]:
+        zero = self._zero_loss(batch_inputs)
+        default_payload: Dict[str, Union[Tensor, int, float]] = dict(
+            coupling_pa=zero,
+            coupling_ap=zero,
+            coupling_cons=zero,
+            coupling_samples=0,
+            coupling_gate_mean=0.0,
+            coupling_gate_min=0.0,
+            coupling_omega_mean=0.0,
+            coupling_aspect_ratio_mean=0.0)
+        if not self.use_coupling:
+            return default_payload
+
+        roi_extractor, bbox_head = self._coupling_roi_components()
+        if roi_extractor is None or bbox_head is None:
+            return default_payload
+
+        rois, gt_boxes = self._flatten_coupling_targets(batch_gt_instances,
+                                                        batch_inputs.device)
+        if rois.numel() == 0 or gt_boxes.numel() == 0:
+            return default_payload
+
+        feat_count = int(getattr(roi_extractor, 'num_inputs',
+                                 len(student_neck_feats)))
+        roi_feats = roi_extractor(student_neck_feats[:feat_count], rois)
+        _, bbox_pred = bbox_head(roi_feats)
+        coarse_boxes = bbox_head.bbox_coder.decode(RotatedBoxes(rois[:, 1:]),
+                                                   bbox_pred)
+        coarse_boxes = get_box_tensor(coarse_boxes).detach()
+
+        img_wh = self._image_wh_by_rois(rois, batch_img_metas)
+        coarse_xi = normalized_box_xywh(coarse_boxes, img_wh)
+        gt_xi = normalized_box_xywh(gt_boxes, img_wh)
+
+        angle_version = getattr(bbox_head.bbox_coder, 'angle_version', 'le90')
+        coarse_angle_vec = periodic_angle_embedding(
+            coarse_boxes[:, 4], angle_version=angle_version).detach()
+        gt_angle_vec = periodic_angle_embedding(
+            gt_boxes[:, 4], angle_version=angle_version)
+
+        pooled_feats = self.coupling_roi_pool(roi_feats).flatten(1)
+        pa_input = torch.cat([pooled_feats, coarse_xi], dim=1)
+        ap_input = torch.cat([pooled_feats, coarse_angle_vec], dim=1)
+        delta_angle = self.coupling_pa_head(pa_input)
+        refined_angle_vec = F.normalize(
+            coarse_angle_vec + delta_angle, dim=-1, eps=1e-6)
+        delta_xi = self.coupling_ap_head(ap_input)
+        refined_xi = coarse_xi + delta_xi
+
+        beta = float(self.coupling_cfg.get('smooth_l1_beta', 0.25))
+        cons_pos = F.smooth_l1_loss(
+            refined_xi, coarse_xi, beta=beta, reduction='none').mean(dim=-1)
+        cons_ang = (refined_angle_vec - coarse_angle_vec).pow(2).mean(dim=-1)
+        cons_total = cons_pos + cons_ang
+
+        omega = self._bounded_aspect_ratio_weight(gt_boxes)
+        gate_tau = max(float(self.coupling_cfg.get('gate_tau', 2.0)), 1e-6)
+        gate_floor = float(self.coupling_cfg.get('gate_floor', 0.2))
+        gate_floor = min(max(gate_floor, 0.0), 1.0)
+        confidence = torch.exp(-gate_tau * cons_total.detach())
+        gate = gate_floor + (1.0 - gate_floor) * confidence
+
+        pa_weight = omega * gate
+        ap_weight = gate
+        cons_weight = omega * gate
+
+        loss_pa = weighted_vector_l2_loss(
+            refined_angle_vec, gt_angle_vec, weight=pa_weight)
+        loss_ap = weighted_vector_smooth_l1_loss(
+            refined_xi, gt_xi, weight=ap_weight, beta=beta)
+        loss_cons = weighted_vector_smooth_l1_loss(
+            refined_xi, coarse_xi, weight=cons_weight, beta=beta) + \
+            weighted_vector_l2_loss(
+                refined_angle_vec, coarse_angle_vec, weight=cons_weight)
+
+        return dict(
+            coupling_pa=loss_pa,
+            coupling_ap=loss_ap,
+            coupling_cons=loss_cons,
+            coupling_samples=int(rois.size(0)),
+            coupling_gate_mean=float(gate.detach().mean().item()),
+            coupling_gate_min=float(gate.detach().min().item()),
+            coupling_omega_mean=float(omega.detach().mean().item()),
+            coupling_aspect_ratio_mean=float(
+                (torch.maximum(gt_boxes[:, 2], gt_boxes[:, 3]) /
+                 torch.minimum(gt_boxes[:, 2].clamp_min(1e-6),
+                               gt_boxes[:, 3].clamp_min(1e-6))).detach().mean().item()))
+
     def _build_pseudo_instances(self, predictions, batch_data_samples,
                                 inverse: bool = False) -> List[InstanceData]:
         pseudo_instances = []
@@ -945,7 +1800,9 @@ class ReDetSelfDistillRE(BaseDetector):
 
     def _compute_re_losses(self, batch_inputs: Tensor,
                            batch_data_samples: SampleList,
-                           batch_img_metas: List[dict]) -> Dict[str, Tensor]:
+                           batch_img_metas: List[dict],
+                           pseudo_model: Optional[nn.Module] = None
+                           ) -> Dict[str, Tensor]:
         zero = self._zero_loss(batch_inputs)
         default_payload = dict(
             eq_cls=zero,
@@ -963,8 +1820,8 @@ class ReDetSelfDistillRE(BaseDetector):
             return default_payload
 
         with torch.no_grad():
-            pseudo_model = self.teacher if self.teacher is not None else \
-                self.student
+            pseudo_model = pseudo_model if pseudo_model is not None else (
+                self.teacher if self.teacher is not None else self.student)
             teacher_predictions = pseudo_model.predict(
                 batch_inputs, copy.deepcopy(batch_data_samples), rescale=False)
         pseudo_phi = self._build_pseudo_instances(teacher_predictions,
@@ -998,8 +1855,8 @@ class ReDetSelfDistillRE(BaseDetector):
 
         if self.re_consistency_cfg['use_sym']:
             with torch.no_grad():
-                pseudo_model = self.teacher if self.teacher is not None else \
-                    self.student
+                pseudo_model = pseudo_model if pseudo_model is not None else (
+                    self.teacher if self.teacher is not None else self.student)
                 teacher_predictions_phi = pseudo_model.predict(
                     batch_inputs_phi,
                     copy.deepcopy(batch_data_samples),
@@ -1194,6 +2051,8 @@ class ReDetSelfDistillRE(BaseDetector):
         (batch_gt_instances, batch_gt_instances_ignore,
          batch_img_metas) = outputs
 
+        pending_anchor_applied = self._apply_pending_anchor_teacher()
+        self._sync_teacher_release_before_loss()
         collect_diagnostics = self._should_collect_diagnostics()
         student_sup = self.student.loss(batch_inputs, batch_data_samples)
         losses = self._prefix_losses(student_sup, 'student')
@@ -1201,15 +2060,36 @@ class ReDetSelfDistillRE(BaseDetector):
         student_backbone_feats, student_neck_feats = self._extract_detector_feats(
             self.student, batch_inputs)
         zero = self._zero_loss(batch_inputs)
+        sup_total_detached = self._sum_loss_dict(student_sup).detach()
+        self.teacher_anchor_triggered_last.fill_(False)
         kd_losses = dict(kd_cls=zero, kd_bbox=zero)
         kd_feat = zero
+        coupling_losses: Dict[str, Union[Tensor, int, float]] = dict(
+            coupling_pa=zero,
+            coupling_ap=zero,
+            coupling_cons=zero,
+            coupling_samples=0,
+            coupling_gate_mean=0.0,
+            coupling_gate_min=0.0,
+            coupling_omega_mean=0.0,
+            coupling_aspect_ratio_mean=0.0)
         student_rpn_outs = None
         teacher_backbone_feats = None
         teacher_neck_feats = None
         teacher_rpn_outs = None
+        teacher_backbone_feats_m = None
+        teacher_neck_feats_m = None
+        teacher_rpn_outs_m = None
+        teacher_student_gap = None
+        teacher_drift = None
+        anchor_triggered = False
+        release_gate = zero
+        kd_anchor_weight = 1.0
+        kd_momentum_weight = 0.0
         need_student_rpn = self.use_kd or self.enable_teacher_student_diagnostics
         need_teacher = self.teacher is not None and (
-            self.use_kd or self.enable_teacher_student_diagnostics)
+            self.use_kd or self.enable_teacher_student_diagnostics or
+            self.teacher_stability_enabled)
         if need_student_rpn:
             student_rpn_outs = self.student.rpn_head(student_neck_feats)
         if need_teacher:
@@ -1217,14 +2097,54 @@ class ReDetSelfDistillRE(BaseDetector):
                 teacher_backbone_feats, teacher_neck_feats = \
                     self._extract_detector_feats(self.teacher, batch_inputs)
                 teacher_rpn_outs = self.teacher.rpn_head(teacher_neck_feats)
+            teacher_student_gap = self._feature_discrepancy(
+                teacher_neck_feats, student_neck_feats)
+            if self.teacher_momentum is not None and bool(
+                    self.teacher_anchor_active.item()):
+                with torch.no_grad():
+                    teacher_backbone_feats_m, teacher_neck_feats_m = \
+                        self._extract_detector_feats(self.teacher_momentum,
+                                                     batch_inputs)
+                    teacher_rpn_outs_m = self.teacher_momentum.rpn_head(
+                        teacher_neck_feats_m)
+                teacher_drift = self._feature_discrepancy(
+                    teacher_neck_feats, teacher_neck_feats_m)
+            release_gate = self._compute_teacher_release_gate(
+                sup_total_detached,
+                teacher_student_gap,
+                teacher_drift,
+                anchor_triggered=anchor_triggered)
         if self.use_kd and self.teacher is not None:
-            kd_losses = self._compute_rpn_kd_losses(teacher_rpn_outs,
-                                                    student_rpn_outs,
-                                                    batch_img_metas,
-                                                    batch_inputs)
-            kd_feat = self._compute_feature_kd_loss(teacher_neck_feats,
-                                                    student_neck_feats,
-                                                    batch_inputs)
+            anchor_kd_losses = self._compute_rpn_kd_losses(teacher_rpn_outs,
+                                                           student_rpn_outs,
+                                                           batch_img_metas,
+                                                           batch_inputs)
+            anchor_kd_feat = self._compute_feature_kd_loss(teacher_neck_feats,
+                                                           student_neck_feats,
+                                                           batch_inputs)
+            anchor_weight, momentum_weight = self._kd_teacher_mix_weights(
+                release_gate)
+            kd_anchor_weight = float(anchor_weight)
+            kd_momentum_weight = float(momentum_weight)
+            kd_losses = dict(
+                kd_cls=anchor_weight * anchor_kd_losses['kd_cls'],
+                kd_bbox=anchor_weight * anchor_kd_losses['kd_bbox'])
+            kd_feat = anchor_weight * anchor_kd_feat
+            if teacher_rpn_outs_m is not None and momentum_weight > 0:
+                momentum_kd_losses = self._compute_rpn_kd_losses(
+                    teacher_rpn_outs_m,
+                    student_rpn_outs,
+                    batch_img_metas,
+                    batch_inputs)
+                momentum_kd_feat = self._compute_feature_kd_loss(
+                    teacher_neck_feats_m,
+                    student_neck_feats,
+                    batch_inputs)
+                kd_losses['kd_cls'] = kd_losses['kd_cls'] + \
+                    momentum_weight * momentum_kd_losses['kd_cls']
+                kd_losses['kd_bbox'] = kd_losses['kd_bbox'] + \
+                    momentum_weight * momentum_kd_losses['kd_bbox']
+                kd_feat = kd_feat + momentum_weight * momentum_kd_feat
 
         if self.probe_enabled:
             probe_feats = self._extract_probe_feats(student_backbone_feats,
@@ -1238,8 +2158,24 @@ class ReDetSelfDistillRE(BaseDetector):
         else:
             probe_sup = {}
 
+        if self.use_coupling:
+            coupling_losses = self._compute_position_angle_coupling_losses(
+                student_neck_feats,
+                batch_gt_instances,
+                batch_img_metas,
+                batch_inputs)
+
         has_aux_view = all(
             hasattr(sample, 'img_phi') for sample in batch_data_samples)
+        re_teacher_model = self._select_re_teacher(release_gate)
+        if re_teacher_model is self.teacher_momentum:
+            re_teacher_role = 'momentum'
+        elif re_teacher_model is self.teacher:
+            re_teacher_role = 'anchor'
+        elif re_teacher_model is self.student:
+            re_teacher_role = 'student'
+        else:
+            re_teacher_role = 'none'
         re_active, re_inactive_reason = self._runtime_re_status(has_aux_view)
         if not self.use_re:
             re_path_status = 'disabled_use_re_false'
@@ -1252,14 +2188,22 @@ class ReDetSelfDistillRE(BaseDetector):
             re_losses = dict(eq_cls=zero, eq_bbox=zero)
         else:
             re_path_status = f'selected_{self.re_target_branch}'
-            re_losses = self._compute_re_losses(batch_inputs, batch_data_samples,
-                                                batch_img_metas)
+            re_losses = self._compute_re_losses(
+                batch_inputs,
+                batch_data_samples,
+                batch_img_metas,
+                pseudo_model=re_teacher_model)
 
         kd_scale = self._epoch_scale(self.kd_cfg) if self.use_kd else zero
         re_scale_unclamped = self._epoch_scale(
             self.re_consistency_cfg) if self.use_re else zero
         re_scale = self._apply_stage_scale_bounds(
             re_scale_unclamped, self.re_consistency_cfg) if self.use_re else zero
+        coupling_scale_unclamped = self._epoch_scale(
+            self.coupling_cfg) if self.use_coupling else zero
+        coupling_scale = self._apply_stage_scale_bounds(
+            coupling_scale_unclamped,
+            self.coupling_cfg) if self.use_coupling else zero
         kd_total = (
             self.kd_cfg['gamma_cls'] * kd_losses['kd_cls'] +
             self.kd_cfg['gamma_bbox'] * kd_losses['kd_bbox'] +
@@ -1268,12 +2212,21 @@ class ReDetSelfDistillRE(BaseDetector):
             self.re_consistency_cfg['kappa'] * re_losses['eq_cls'] +
             self.re_consistency_cfg['kappa'] *
             self.re_consistency_cfg['eta'] * re_losses['eq_bbox'])
+        coupling_raw = (
+            float(self.coupling_cfg.get('gamma_pa', 1.0)) *
+            coupling_losses['coupling_pa'] +
+            float(self.coupling_cfg.get('gamma_ap', 1.0)) *
+            coupling_losses['coupling_ap'] +
+            float(self.coupling_cfg.get('gamma_cons', 0.5)) *
+            coupling_losses['coupling_cons'])
         kd_pre_gate = kd_scale * kd_total
         re_pre_gate = re_scale * re_raw
-        distill_total = kd_pre_gate + re_pre_gate
+        coupling_pre_gate = coupling_scale * coupling_raw
+        distill_total = kd_pre_gate + re_pre_gate + coupling_pre_gate
 
         student_ref = self._sum_loss_dict(student_sup).detach()
-        ratio_active = bool((kd_scale > 0).item() or (re_scale > 0).item())
+        ratio_active = bool((kd_scale > 0).item() or (re_scale > 0).item() or
+                            (coupling_scale > 0).item())
         if ratio_active:
             ratio_raw = torch.log((distill_total + self.ratio_cfg['eps']) /
                                   (student_ref + self.ratio_cfg['eps']))
@@ -1293,6 +2246,37 @@ class ReDetSelfDistillRE(BaseDetector):
         losses['loss_re_bbox'] = ratio_weight * re_scale * \
             self.re_consistency_cfg['kappa'] * \
             self.re_consistency_cfg['eta'] * re_losses['eq_bbox']
+        losses['loss_coupling_pa'] = ratio_weight * coupling_scale * \
+            float(self.coupling_cfg.get('gamma_pa', 1.0)) * \
+            coupling_losses['coupling_pa']
+        losses['loss_coupling_ap'] = ratio_weight * coupling_scale * \
+            float(self.coupling_cfg.get('gamma_ap', 1.0)) * \
+            coupling_losses['coupling_ap']
+        losses['loss_coupling_cons'] = ratio_weight * coupling_scale * \
+            float(self.coupling_cfg.get('gamma_cons', 0.5)) * \
+            coupling_losses['coupling_cons']
+        probe_aux_total = self._sum_loss_dict(probe_sup) if probe_sup else zero
+        kd_effective = losses['loss_kd_rpn_cls'] + \
+            losses['loss_kd_rpn_bbox'] + losses['loss_kd_feat']
+        re_effective = losses['loss_re_cls'] + losses['loss_re_bbox']
+        coupling_effective = losses['loss_coupling_pa'] + \
+            losses['loss_coupling_ap'] + losses['loss_coupling_cons']
+        teacher_aux_total = kd_effective + re_effective + \
+            coupling_effective + probe_aux_total
+        teacher_alignment_observed = self._update_teacher_alignment_state(
+            self._sum_loss_dict(student_sup), teacher_aux_total)
+        if teacher_alignment_observed is not None and need_teacher:
+            teacher_student_gap = self._feature_discrepancy(
+                teacher_neck_feats, student_neck_feats)
+            anchor_triggered = self._update_teacher_quality_proxy(
+                sup_total_detached,
+                teacher_student_gap,
+                teacher_drift)
+            release_gate = self._compute_teacher_release_gate(
+                sup_total_detached,
+                teacher_student_gap,
+                teacher_drift,
+                anchor_triggered=anchor_triggered)
         ratio_pen = zero
         if ratio_active and self.ratio_gate_mode != 'off':
             ratio_pen = self.ratio_cfg['rho'] * \
@@ -1308,20 +2292,75 @@ class ReDetSelfDistillRE(BaseDetector):
         losses['re_loss_pre_gate'] = re_pre_gate.detach()
         losses['re_loss_weighted'] = (
             losses['loss_re_cls'] + losses['loss_re_bbox']).detach()
+        losses['coupling_scale'] = coupling_scale.detach()
+        losses['coupling_scale_unclamped'] = coupling_scale_unclamped.detach()
+        losses['coupling_loss_raw'] = coupling_raw.detach()
+        losses['coupling_loss_pre_gate'] = coupling_pre_gate.detach()
+        losses['coupling_loss_weighted'] = coupling_effective.detach()
+        losses['coupling_samples'] = zero.new_tensor(
+            float(coupling_losses.get('coupling_samples', 0)))
+        losses['coupling_gate_mean'] = zero.new_tensor(
+            float(coupling_losses.get('coupling_gate_mean', 0.0)))
+        losses['coupling_gate_min'] = zero.new_tensor(
+            float(coupling_losses.get('coupling_gate_min', 0.0)))
+        losses['coupling_omega_mean'] = zero.new_tensor(
+            float(coupling_losses.get('coupling_omega_mean', 0.0)))
+        losses['coupling_aspect_ratio_mean'] = zero.new_tensor(
+            float(coupling_losses.get('coupling_aspect_ratio_mean', 0.0)))
         losses['re_loss_normalizer_value'] = zero.new_tensor(
             float(re_losses.get('re_loss_normalizer_value', 1.0)))
         losses['re_pseudo_instances_total'] = zero.new_tensor(
             float(re_losses.get('re_pseudo_instances_total', 0)))
         losses['re_pseudo_positive_images'] = zero.new_tensor(
             float(re_losses.get('re_pseudo_positive_images', 0)))
+        losses['teacher_stability_enabled'] = zero.new_tensor(
+            float(self.teacher_stability_enabled))
+        losses['teacher_anchor_active'] = zero.new_tensor(
+            float(bool(self.teacher_anchor_active.item())))
+        losses['teacher_anchor_pending_applied'] = zero.new_tensor(
+            float(bool(pending_anchor_applied)))
+        losses['teacher_anchor_triggered'] = zero.new_tensor(
+            float(bool(anchor_triggered)))
+        losses['teacher_anchor_iter'] = zero.new_tensor(
+            float(int(self.teacher_anchor_iter.item())))
+        losses['teacher_anchor_epoch'] = zero.new_tensor(
+            float(int(self.teacher_anchor_epoch.item())))
+        losses['teacher_release_gate'] = release_gate.detach()
+        losses['teacher_kd_anchor_weight'] = zero.new_tensor(
+            float(kd_anchor_weight))
+        losses['teacher_kd_momentum_weight'] = zero.new_tensor(
+            float(kd_momentum_weight))
+        losses['teacher_quality_proxy'] = zero.new_tensor(
+            float(self.teacher_quality_proxy.item()))
+        losses['teacher_quality_proxy_ema'] = zero.new_tensor(
+            float(self.teacher_quality_proxy_ema.item()))
+        losses['teacher_quality_proxy_best'] = zero.new_tensor(
+            float(self.teacher_quality_proxy_best.item()))
+        losses['teacher_downturn_count'] = zero.new_tensor(
+            float(int(self.teacher_downturn_count.item())))
+        losses['teacher_student_gap'] = zero.new_tensor(
+            float(self.teacher_student_gap.item()))
+        losses['teacher_drift'] = zero.new_tensor(
+            float(self.teacher_drift.item()))
+        losses['teacher_alignment_observed'] = zero.new_tensor(
+            float(self.teacher_alignment_observed.item()))
+        losses['teacher_alignment_ema'] = zero.new_tensor(
+            float(self.teacher_alignment_ema.item()))
+        losses['teacher_alignment_surrogate'] = zero.new_tensor(
+            float(self.teacher_alignment_surrogate.item()))
+        losses['teacher_alignment_sup_grad_norm'] = zero.new_tensor(
+            float(self.teacher_alignment_sup_grad_norm.item()))
+        losses['teacher_alignment_aux_grad_norm'] = zero.new_tensor(
+            float(self.teacher_alignment_aux_grad_norm.item()))
+        losses['teacher_instability'] = zero.new_tensor(
+            float(self.teacher_instability.item()))
+        losses['teacher_loss_volatility'] = zero.new_tensor(
+            float(self.teacher_loss_volatility.item()))
 
         if collect_diagnostics:
             sup_total = self._sum_loss_dict(student_sup)
             if probe_sup:
                 sup_total = sup_total + self._sum_loss_dict(probe_sup)
-            kd_effective = losses['loss_kd_rpn_cls'] + \
-                losses['loss_kd_rpn_bbox'] + losses['loss_kd_feat']
-            re_effective = losses['loss_re_cls'] + losses['loss_re_bbox']
             total_loss = self._sum_loss_dict(losses)
             re_raw_value = float(re_raw.detach().item())
             re_pre_gate_value = float(re_pre_gate.detach().item())
@@ -1379,12 +2418,15 @@ class ReDetSelfDistillRE(BaseDetector):
             if self.enable_grad_diagnostics:
                 self._collect_gradient_diagnostics(
                     sup_total, kd_pre_gate, kd_effective, re_pre_gate,
-                    re_effective, re_payload)
+                    re_effective, coupling_pre_gate, coupling_effective,
+                    re_payload)
             if self.enable_gate_diagnostics:
                 self._collect_gate_diagnostics(
                     ratio_weight, ratio_raw, ratio_z, kd_scale, re_scale,
+                    coupling_scale,
                     ratio_active, float(distill_total.detach().item()),
-                    float((kd_effective + re_effective).detach().item()))
+                    float((kd_effective + re_effective +
+                           coupling_effective).detach().item()))
             if self.enable_teacher_student_diagnostics and \
                     self.teacher is not None:
                 self._collect_teacher_student_diagnostics(
@@ -1394,6 +2436,14 @@ class ReDetSelfDistillRE(BaseDetector):
                     student_rpn_outs,
                     teacher_neck_feats,
                     student_neck_feats)
+            if self.teacher_stability_enabled:
+                self._collect_teacher_stability_diagnostics(
+                    release_gate=release_gate,
+                    anchor_triggered=anchor_triggered,
+                    anchor_pending_applied=pending_anchor_applied,
+                    re_teacher_role=re_teacher_role,
+                    kd_anchor_weight=kd_anchor_weight,
+                    kd_momentum_weight=kd_momentum_weight)
 
         return losses
 

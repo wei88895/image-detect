@@ -1,0 +1,253 @@
+{
+  "model_type": "ReDetSelfDistillRE",
+  "has_teacher": true,
+  "teacher": {
+    "total_params": 31566029,
+    "trainable_params": 0,
+    "requires_grad_all_false": true
+  },
+  "teacher_momentum": {
+    "total_params": 0,
+    "trainable_params": 0
+  },
+  "student": {
+    "total_params": 31566029,
+    "trainable_params": 31539613,
+    "requires_grad_all_false": false
+  },
+  "probe_neck": {
+    "total_params": 0,
+    "trainable_params": 0
+  },
+  "probe_head": {
+    "total_params": 0,
+    "trainable_params": 0
+  },
+  "probe_detach_backbone": true,
+  "kd_targets_detached": false,
+  "re_targets_detached": false,
+  "teacher_stability_enabled": false,
+  "teacher_release_enabled": false,
+  "teacher_bn_states": [
+    {
+      "name": "backbone.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.0.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.0.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.0.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.0.downsample.1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.1.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.1.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.1.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.2.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.2.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer1.2.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.0.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.0.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.0.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.0.downsample.1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.1.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.1.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.1.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.2.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.2.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.2.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.3.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.3.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer2.3.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.0.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.0.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.0.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.0.downsample.1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.1.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.1.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.1.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.2.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.2.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.2.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.3.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.3.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.3.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.4.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.4.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.4.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.5.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.5.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer3.5.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.0.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.0.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.0.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.0.downsample.1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.1.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.1.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.1.bn3.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.2.bn1.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.2.bn2.batch_norm_[8]",
+      "training": false
+    },
+    {
+      "name": "backbone.layer4.2.bn3.batch_norm_[8]",
+      "training": false
+    }
+  ],
+  "trainable_roots": [
+    {
+      "module": "student",
+      "trainable_params": 31539613
+    }
+  ],
+  "shared_parameter_refs": [],
+  "shared_parameter_count": 0
+}

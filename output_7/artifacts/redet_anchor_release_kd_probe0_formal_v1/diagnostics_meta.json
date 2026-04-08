@@ -1,0 +1,35 @@
+{
+  "enabled": true,
+  "enable_grad_diagnostics": false,
+  "enable_gate_diagnostics": false,
+  "enable_teacher_student_diagnostics": true,
+  "teacher_stability_enabled": true,
+  "teacher_release_enabled": true,
+  "teacher_drift_control_mode": "release_gate_only",
+  "diagnostics_interval": 50,
+  "use_re": false,
+  "probe_enabled": false,
+  "re_target_branch": "probe",
+  "re_requested": false,
+  "re_active": false,
+  "re_inactive_reason": "not_requested",
+  "strict_re_semantics": false,
+  "re_zero_warn_patience": 3,
+  "re_zero_warn_threshold": 1e-08,
+  "teacher_anchor_source": "bootstrap_teacher",
+  "recorded_objects": [
+    "student",
+    "teacher",
+    "teacher_student_cls",
+    "teacher_student_bbox",
+    "teacher_anchor",
+    "teacher_momentum",
+    "teacher_release"
+  ],
+  "work_dir": "C:\\Users\\26021\\Desktop\\mmrotate\\work_dirs\\redet_anchor_release_kd_probe0_formal_v1",
+  "benchmark_modes_available": [
+    "end_to_end",
+    "model_only",
+    "both"
+  ]
+}

@@ -1,0 +1,12 @@
+﻿step,method_name,teacher_state,re_branch,kd,re,probe,coupling,best_map,best_epoch,final_mAP,input_size,params_m,gflops,fps,schedule_mode,gate_mode
+1,ReDet plain,shared/plain,none,no,no,off,no,0.9035786986,15,0.900960207,800x512,NA,NA,4.335720138,standard,off
+2,ReDet + decoupled,frozen decoupled,none,no,no,off,no,0.9043786526,55,0.9009664655,800x512,NA,NA,5.90853602,standard,off
+3,ReDet + decoupled + KD,frozen decoupled,none,yes,no,off,no,0.9024677873,15,0.8996117115,800x512,NA,NA,5.924242212,standard,gaussian
+4,ReDet + decoupled + RE,frozen decoupled,student,no,yes,off,no,0.8145538568,55,0.5406517982,800x512,NA,NA,6.878723971,standard,gaussian
+5,ReDet + decoupled + RE,frozen decoupled,probe,no,yes,on,no,0.9034137726,30,0.9025272727,800x512,NA,NA,5.321069679,standard,gaussian
+6,ReDet + decoupled + KD + RE,frozen decoupled,student,yes,yes,off,no,0.9022610188,20,0.7229926586,800x512,NA,NA,5.254355727,standard,gaussian
+7,Frozen decoupled baseline (formal),frozen decoupled,none,no,no,off,no,0.9045585989952087,35,0.901710569858551,800x512,NA,NA,NA,standard,off
+8,Anchor-release baseline,anchor-release (no momentum route),none,no,no,off,no,0.9046790599822998,35,0.902529776096344,800x512,NA,NA,NA,standard,release
+9,Anchor-release + KD,anchor-release active,none,yes,no,off,no,0.9019474387168884,20,0.8991150259971619,800x512,NA,NA,NA,standard,release + gaussian
+10,Frozen decoupled + KD + RE (formal),frozen decoupled,student,yes,yes,off,no,0.9012987017631531,85,0.8915016651153564,800x512,NA,NA,NA,standard,gaussian
+11,Frozen decoupled + KD + RE + coupling,frozen decoupled,student,yes,yes,off,yes,0.9003822803497314,10,0.808784544467926,800x512,NA,NA,NA,standard,gaussian

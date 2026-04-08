@@ -1,0 +1,27 @@
+[
+  {
+    "experiment_name": "redet_dota_chain_step07_anchor_release_kdre_probe_coupling_formal5_v3_safe",
+    "method_name": "dota_chain_step07_anchor_release_kdre_probe_coupling_formal5_v3_safe",
+    "dataset": "DOTADataset",
+    "input_size": "800x800",
+    "teacher_state": "anchor-release",
+    "re_branch": "student",
+    "kd": "yes",
+    "re": "yes",
+    "probe": "yes",
+    "coupling": "yes",
+    "best_mAP": 0.6764,
+    "best_epoch": 5,
+    "final_mAP": 0.6764,
+    "drop": 0.0,
+    "epochs_completed": 5,
+    "avg_iter_time_last_epoch": 2.6053,
+    "avg_grad_norm_last_epoch": 7.9496,
+    "teacher_anchor_iter": 11,
+    "teacher_anchor_epoch": 1,
+    "teacher_anchor_reason": "reliable_downturn",
+    "teacher_release_gate": 0.004484,
+    "checkpoint_best": "C:\\Users\\26021\\Desktop\\mmrotate\\work_dirs\\redet_dota_chain_step07_anchor_release_kdre_probe_coupling_formal5_v3_safe\\best_dota_mAP_epoch_5.pth",
+    "checkpoint_final": "C:\\Users\\26021\\Desktop\\mmrotate\\work_dirs\\redet_dota_chain_step07_anchor_release_kdre_probe_coupling_formal5_v3_safe\\epoch_5.pth"
+  }
+]
